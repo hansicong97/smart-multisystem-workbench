@@ -4,26 +4,28 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, open, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { OA_FIELD_LABELS } from '../../shared/reimbursement.js';
 import type {
-  FillResult, FormPreview, ImportIssue, InvoiceRecord, ReadyExpense,
-  ReimbursementCommand, ReimbursementReply, ReimbursementState,
+  AttachmentResult, FillExpense, FillResult, FormPreview, ImportIssue, InvoiceRecord, OaFields,
+  ReimbursementCommand, ReimbursementExpense, ReimbursementReply, ReimbursementState,
 } from '../../shared/reimbursement.js';
-import { buildReadyExpenses, ReimbursementError, reviewProblems, totalOf } from './batch.js';
+import { applyExpenseOrder, buildFillExpenses, moveExpense, ReimbursementError, reviewProblems, sortExpenses, totalOf } from './batch.js';
 import { readV2 } from './csv-v2.js';
 import type { FileTask, FileTaskName, FileTaskOutput } from './file-worker.js';
-import { matchesExpense, planRows, readForm, verifyFormTotal, writeExpense } from './oa-form.js';
-import type { FormState } from './oa-form.js';
+import { ExpenseWriteError, fieldsToFill, planRows, readForm, verifyFormTotal, writeExpense } from './oa-form.js';
+import type { FormState, RowBinding } from './oa-form.js';
 import { sameTarget } from '../oa-form-target.js';
 import type { FormTarget } from '../oa-form-target.js';
 import { verifiedPdf } from './sources.js';
 import type { StoredPdf } from './sources.js';
+import { ReimbursementAttachments } from './attachment.js';
 
 type Progress = NonNullable<ReimbursementState['progress']>;
 type ImportOutput = FileTaskOutput<'files'>;
 const windowClosed = '窗口已关闭';
 const cancelled = '已取消文件处理';
 const removeFolder = (folder: string) => rm(folder, { recursive: true, force: true, maxRetries: 3 });
-const occupied = (form: FormState) => JSON.stringify(form.rows.filter(({ blank }) => !blank));
+const occupied = (form: FormState, except?: string) => JSON.stringify(form.rows.filter(({ blank, key }) => !blank && key !== except));
 
 function issuedError(error: unknown, fallback: string): string {
   return error instanceof ReimbursementError ? error.message : fallback;
@@ -83,27 +85,24 @@ interface PreviewBinding {
   version: number;
 }
 
-interface InterruptedWrite {
-  account: string;
-  document: string;
-  before: string;
-  expense: ReadyExpense;
-  includeTax: boolean;
-}
-
 export class Reimbursement {
   #folder: string | undefined;
   #input: ReimbursementState['input'] = null;
   #sources = new Map<string, StoredPdf>();
   #issues: ImportIssue[] = [];
   #records: InvoiceRecord[] = [];
-  #expenses: ReadyExpense[] = [];
+  #defaultExpenses: ReimbursementExpense[] = [];
+  #expenses: ReimbursementExpense[] = [];
+  #manualOrder = new Map<FillExpense['category'], string[]>();
   #blockers: string[] = [];
   #version = 0;
   #progress: Progress | null = null;
   #preview: PreviewBinding | null = null;
   #result: FillResult | null = null;
-  #interrupted: InterruptedWrite | null = null;
+  #attachments = new ReimbursementAttachments();
+  #attachmentResults: AttachmentResult[] = [];
+  #writtenRows = new Map<string, RowBinding>();
+  #uncertain = new Map<string, string>();
   #fileJob: AbortController | undefined;
   #imageJob: AbortController | undefined;
   #closed = false;
@@ -143,6 +142,9 @@ export class Reimbursement {
             case 'edit': {
               const record = this.#record(command.id);
               if (JSON.stringify(record.fields) === JSON.stringify(command.fields)) break;
+              if (record.fields.tax !== command.fields.tax || record.fields.amount !== command.fields.amount) {
+                record.warnings = record.warnings.filter((warning) => !warning.includes('税额之和与价税合计不一致'));
+              }
               record.fields = command.fields;
               record.status = 'pending';
               for (const support of this.#records) {
@@ -170,11 +172,30 @@ export class Reimbursement {
               this.#recalculate();
               break;
             }
+            case 'reorderExpense': {
+              this.#requireBatchVersion(command.batchVersion);
+              const moved = moveExpense(this.#expenses, command.expenseId, command.targetId, command.position);
+              if (!moved) break;
+              this.#expenses = moved.expenses;
+              this.#manualOrder.set(moved.category, this.#expenseIds(moved.category));
+              this.#invalidatePreview();
+              break;
+            }
+            case 'restoreExpenseOrder':
+              this.#requireBatchVersion(command.batchVersion);
+              if (!this.#manualOrder.size) break;
+              this.#manualOrder.clear();
+              this.#expenses = this.#defaultExpenses;
+              this.#invalidatePreview();
+              break;
             case 'preview':
               await this.#plan(command.includeTax);
               break;
             case 'fill':
-              await this.#fill(command.token, command.includeTax);
+              await this.#fill(command.token, command.includeTax, command.uploadInvoices ?? false);
+              break;
+            case 'retryAttachments':
+              await this.#retryAttachments(command.includeTax);
               break;
           }
       }
@@ -196,11 +217,12 @@ export class Reimbursement {
   #snapshot(): ReimbursementState {
     const preview = this.#preview;
     return {
-      input: this.#input, records: this.#records,
+      input: this.#input, records: this.#records, batchVersion: this.#version, manuallyOrdered: this.#manualOrder.size > 0,
       sources: [...this.#sources.values()].map(({ id, size, sha256, name, locations }) => ({ id, size, sha256, name, locations })),
       issues: this.#issues, expenses: this.#expenses, blockers: this.#blockers, progress: this.#progress,
       preview: preview && this.#isCurrent(preview.target) ? preview.view : null,
       result: this.#result,
+      attachmentResults: this.#attachmentResults,
     };
   }
 
@@ -216,6 +238,10 @@ export class Reimbursement {
     if (this.#progress) throw new ReimbursementError('请等待当前报销操作结束');
   }
 
+  #requireBatchVersion(version: number) {
+    if (version !== this.#version) throw new ReimbursementError('本批费用已变化，请重新调整顺序');
+  }
+
   #record(id: string) {
     const record = this.#records.find((item) => item.id === id);
     if (!record) throw new ReimbursementError('票据已从当前批次移除');
@@ -228,17 +254,25 @@ export class Reimbursement {
     return source;
   }
 
-  #recalculate() {
+  #invalidatePreview() {
     this.#version += 1;
     this.#preview = null;
     this.#result = null;
+  }
+
+  #expenseIds(category: FillExpense['category']) {
+    return this.#expenses.filter((expense) => expense.category === category).map(({ id }) => id);
+  }
+
+  #recalculate() {
+    this.#invalidatePreview();
     if (this.#input !== 'files') return;
-    const { expenses, blockers } = buildReadyExpenses(this.#records);
-    this.#expenses = expenses;
-    this.#blockers = blockers;
-    if (this.#issues.some(({ kind, excluded }) => kind === 'failed' && !excluded)) {
-      this.#blockers.push('请处理或排除导入失败的材料');
-    }
+    this.#defaultExpenses = buildFillExpenses(this.#records);
+    this.#expenses = this.#manualOrder.size ? applyExpenseOrder(this.#defaultExpenses, this.#manualOrder) : this.#defaultExpenses;
+    for (const category of this.#manualOrder.keys()) this.#manualOrder.set(category, this.#expenseIds(category));
+    this.#attachmentResults = this.#attachmentResults.filter(({ expenseId }) =>
+      this.#expenses.some(({ id }) => expenseId === id));
+    this.#blockers = this.#expenses.length ? [] : ['当前批次没有识别到可填写的费用字段，可查看原件补录'];
   }
 
   #setProgress(label: string, done = 0, total = 0) {
@@ -255,16 +289,16 @@ export class Reimbursement {
     try {
       const isFiles = input === 'files';
       const pick = await dialog.showOpenDialog(this.window, {
-        title: isFiles ? '选择 PDF 和 ZIP' : '选择 SM-ISA 可填写清单.csv',
+        title: isFiles ? '选择 PDF 和 ZIP' : '选择 可填写清单.csv',
         properties: isFiles ? ['openFile', 'multiSelections'] : ['openFile'],
-        filters: [{ name: isFiles ? '发票材料' : 'SM-ISA 清单', extensions: isFiles ? ['pdf', 'zip'] : ['csv'] }],
+        filters: [{ name: isFiles ? '发票材料' : '已复核清单 (csv)', extensions: isFiles ? ['pdf', 'zip'] : ['csv'] }],
       });
       if (pick.canceled || !pick.filePaths.length || job.signal.aborted) return;
       const batch = isFiles ? null : await readV2(pick.filePaths[0]);
       let root = '';
       if (batch?.attachments.length) {
         const sourceFolder = await dialog.showOpenDialog(this.window, {
-          title: '选择 SM-ISA 原件根目录', properties: ['openDirectory'],
+          title: '选择原件根目录', properties: ['openDirectory'],
         });
         if (sourceFolder.canceled || !sourceFolder.filePaths.length || job.signal.aborted) return;
         root = sourceFolder.filePaths[0];
@@ -285,7 +319,8 @@ export class Reimbursement {
       this.#sources = new Map(result.sources.map((source) => [source.id, source]));
       this.#records = result.records;
       this.#issues = result.issues;
-      this.#expenses = result.expenses;
+      this.#defaultExpenses = sortExpenses(result.expenses);
+      this.#expenses = this.#defaultExpenses;
       this.#blockers = [];
       this.#recalculate();
     } finally {
@@ -308,8 +343,11 @@ export class Reimbursement {
       this.#records = [];
       this.#issues = [];
       this.#expenses = [];
+      this.#defaultExpenses = [];
+      this.#manualOrder.clear();
       this.#blockers = [];
       this.#result = null;
+      this.#attachmentResults = [];
     } finally {
       this.#progress = null;
     }
@@ -351,109 +389,209 @@ export class Reimbursement {
     return true;
   }
 
-  async #checkSources(expenses: readonly ReadyExpense[]) {
-    const referenced = new Set(expenses.flatMap(({ attachments }) => attachments.map(({ sourceId }) => sourceId)));
-    for (const id of referenced) await verifiedPdf(this.#source(id));
+  #expenseIdentity(expense: FillExpense): string {
+    const original = expense.attachments.find(({ role }) => role === 'original');
+    const source = original && this.#sources.get(original.sourceId);
+    return source && original ? source.sha256 + ':' + original.page : 'csv:' + expense.id;
+  }
+
+  #remember(expense: FillExpense, form: FormState, row: FormState['rows'][number]) {
+    this.#writtenRows.set(this.#expenseIdentity(expense), { key: row.key, instance: form.instance, fields: row.fields });
   }
 
   async #plan(includeTax: boolean) {
     this.#preview = null;
     this.#result = null;
-    if (!this.#input || !this.#expenses.length || this.#blockers.length) {
-      throw new ReimbursementError('批次尚未就绪，请完成票据、附件和导入问题的复核');
-    }
+    if (!this.#expenses.length) throw new ReimbursementError('当前批次没有可填写的费用');
     this.#setProgress('核对 OA 表单');
     try {
-      await this.#checkSources(this.#expenses);
       const candidates = await Promise.all(this.targets().map(async (target) => ({ target, before: await readForm(target) })));
       const usable = candidates.filter(({ target, before }) => before && this.#isCurrent(target));
       if (usable.length !== 1 || !usable[0].before) {
         throw new ReimbursementError('当前页面未识别到唯一可编辑的差旅报销表单');
       }
       const { target, before } = usable[0];
-      const entries = planRows(before.rows, this.#expenses, includeTax);
-      if (before.kind === 'cap4') {
-        for (const [index, expense] of this.#expenses.entries()) {
-          if (/[\r\n]/u.test(expense.summary) || expense.summary.length > 255) {
-            entries[index] = { expenseId: expense.id, status: 'conflict', reason: '该 OA 模板的摘要需在一行内且长度最多 255 个字符' };
-          }
-        }
+      const bindings = new Map<string, RowBinding>();
+      for (const expense of this.#expenses) {
+        const binding = this.#writtenRows.get(this.#expenseIdentity(expense));
+        if (binding) bindings.set(expense.id, binding);
       }
-      const previous = this.#interrupted;
-      if (previous && previous.account === before.account && previous.document === before.document) {
-        const written = before.rows.filter(({ blank, fields }) =>
-          !blank && matchesExpense(fields, previous.expense, previous.includeTax));
-        if (occupied(before) === previous.before || written.length === 1) this.#interrupted = null;
-        else {
-          const conflict = entries.find(({ expenseId }) => expenseId === previous.expense.id) ??
-            entries.find(({ status }) => status === 'new');
-          if (conflict) {
-            conflict.status = 'conflict';
-            conflict.reason = '上次写入结果待核对，请在 OA 修正或清空该行后重新预览';
-          }
+      const entries = planRows(before.rows, this.#expenses, includeTax,
+        { instance: before.instance, cap4: before.kind === 'cap4', bindings });
+      for (const [index, expense] of this.#expenses.entries()) {
+        const id = this.#expenseIdentity(expense);
+        const prior = this.#uncertain.get(id);
+        if (!prior) continue;
+        if (prior === occupied(before) || entries[index].status === 'matched') {
+          this.#uncertain.delete(id);
+        } else {
+          entries[index] = { expenseId: expense.id, status: 'conflict', reason: '上次写入结果待核对，请在 OA 确认对应费用行' };
         }
       }
       this.#preview = { target, before, version: this.#version, view: {
         token: randomUUID(), pageId: target.pageId, account: before.account, document: before.document,
-        includeTax, total: totalOf(this.#expenses), entries,
+        includeTax, total: totalOf(this.#expenses.filter((_, index) => entries[index].status !== 'conflict')), entries,
       } };
     } finally {
       this.#progress = null;
     }
   }
 
-  async #fill(token: string, includeTax: boolean) {
+  async #fill(token: string | undefined, includeTax: boolean, uploadInvoices: boolean) {
+    if (!token) await this.#plan(includeTax);
     const prepared = this.#preview;
-    this.#preview = null;
-    if (!prepared || prepared.view.token !== token || !this.#isCurrent(prepared.target) ||
+    if (!prepared || (token && prepared.view.token !== token) || !this.#isCurrent(prepared.target) ||
         prepared.version !== this.#version || prepared.view.includeTax !== includeTax) {
       throw new ReimbursementError('目标 OA 页面或填写参数已变化，请重新预览');
     }
-    if (prepared.view.entries.some(({ status }) => status === 'conflict')) {
-      throw new ReimbursementError('请先处理预览中的费用冲突');
-    }
+    this.#preview = null;
     const { target, view, before } = prepared;
-    const mapped = new Map(this.#expenses.map((expense) => [expense.id, expense]));
-    const matched = view.entries.filter(({ status }) => status === 'matched').length;
-    const pending = view.entries.filter(({ status }) => status === 'new');
-    const ordinal = ({ expenseId }: FormPreview['entries'][number]) => this.#expenses.findIndex(({ id }) => id === expenseId) + 1;
-    let filled = 0;
-    let interrupted: InterruptedWrite | undefined;
+    const result: FillResult = { filled: 0, updated: 0, matched: 0, remaining: 0, readRows: [], pendingRows: [], message: '', details: [] };
+    const mapped = new Map(this.#expenses.map((expense, index) => [expense.id, { expense, ordinal: index + 1 }]));
+    const detailed = new Set<string>();
+    const attachmentRows = new Map<string, string>();
+    const finish = (expense: FillExpense, ordinal: number, row: FormState['rows'][number] | undefined,
+      written: readonly (keyof OaFields)[], reason?: string) => {
+      const available = fieldsToFill(expense, includeTax, before.kind === 'cap4');
+      const omitted = (Object.keys(OA_FIELD_LABELS) as Array<keyof OaFields>).filter((field) =>
+        !available.includes(field) && !row?.fields[field] && (field !== 'tax' || includeTax) &&
+        (field !== 'invoiceNumber' || expense.category !== '差旅补贴'));
+      if (reason || omitted.length || written.length) {
+        result.details.push({ expenseId: expense.id, written: written.map((field) => OA_FIELD_LABELS[field]),
+          omitted: omitted.map((field) => OA_FIELD_LABELS[field]), reason });
+      }
+      detailed.add(expense.id);
+      if (reason || !row) result.pendingRows.push(ordinal);
+      if (row && written.length) result.readRows.push(ordinal);
+    };
     const label = '填写并回读 OA';
-    this.#setProgress(label, 0, pending.length);
+    this.#setProgress(label, 0, view.entries.length);
     try {
-      await this.#checkSources(this.#expenses);
       let expected = await readForm(target);
       if (!expected || !this.#isCurrent(target) || JSON.stringify(expected) !== JSON.stringify(before)) {
         throw new ReimbursementError('OA 明细在确认后发生变化，请重新预览');
       }
-      for (const entry of pending) {
+      for (const [index, entry] of view.entries.entries()) {
         if (!this.#isCurrent(target)) throw new ReimbursementError('目标 OA 页面已变化，请返回原单重新预览');
-        const expense = mapped.get(entry.expenseId);
-        if (!expense) throw new ReimbursementError('复核批次已变化，请重新预览');
-        interrupted = {
-          account: before.account, document: before.document,
-          before: occupied(expected), expense, includeTax: view.includeTax,
-        };
-        expected = await writeExpense(target, expected, expense, view.includeTax);
-        if (!this.#isCurrent(target)) throw new ReimbursementError('当前页面已切换，请返回原单核对最后一行');
-        interrupted = undefined;
-        filled += 1;
-        this.#setProgress(label, filled, pending.length);
+        const { expense, ordinal } = mapped.get(entry.expenseId)!;
+        let row = expected.rows.find(({ key }) => key === entry.rowKey);
+        if (entry.status === 'conflict') {
+          finish(expense, ordinal, row, [], entry.reason);
+          continue;
+        }
+        const original = expense.attachments.find(({ role }) => role === 'original');
+        try {
+          if (original) await verifiedPdf(this.#source(original.sourceId));
+        } catch (error) {
+          finish(expense, ordinal, row, [], issuedError(error, '票据原件不可用'));
+          continue;
+        }
+        if (!this.#isCurrent(target)) throw new ReimbursementError('目标 OA 页面已变化，请返回原单重新预览');
+        if (entry.status === 'matched' && row) {
+          result.matched += 1;
+        } else {
+          const id = this.#expenseIdentity(expense);
+          this.#uncertain.set(id, occupied(expected));
+          try {
+            const written = await writeExpense(target, expected, expense, entry);
+            expected = written.snapshot;
+            row = written.row;
+            this.#remember(expense, expected, row);
+            this.#uncertain.delete(id);
+            if (entry.status === 'new') result.filled += 1;
+            else result.updated += 1;
+          } catch (error) {
+            const after = await readForm(target);
+            const key = error instanceof ExpenseWriteError && error.rowKey;
+            const affected = key && after?.rows.find((item) => item.key === key && !item.blank);
+            const reason = issuedError(error, '未能写入当前费用，请在 OA 核对');
+            finish(expense, ordinal, affected || undefined, [], reason);
+            if (!after || !this.#isCurrent(target) || occupied(after, key || undefined) !== occupied(expected, key || undefined)) {
+              throw new ReimbursementError(reason);
+            }
+            if (affected) this.#remember(expense, after, affected);
+            this.#uncertain.delete(id);
+            expected = after;
+            continue;
+          }
+        }
+        if (row) this.#remember(expense, expected, row);
+        if (row && !entry.reason) attachmentRows.set(expense.id, row.key);
+        finish(expense, ordinal, row, entry.fields ?? [], entry.reason);
+        this.#setProgress(label, index + 1, view.entries.length);
       }
-      const after = planRows(expected.rows, this.#expenses, view.includeTax);
-      if (after.some(({ status }) => status !== 'matched')) throw new ReimbursementError('费用合计或明细发生变化，请重新预览');
       verifyFormTotal(expected);
-      this.#result = { filled, matched, remaining: 0, readRows: pending.map(ordinal), pendingRows: [], message: '已填入 OA，待人工核对' };
+      result.message = result.pendingRows.length ? '部分费用待在 OA 核对' :
+        result.details.some(({ omitted }) => omitted.length) ? '已填写已识别字段，部分字段留空' : '已填入 OA，待人工核对';
+      if (uploadInvoices) await this.#uploadInvoices(target, expected, attachmentRows);
     } catch (error) {
-      if (interrupted) this.#interrupted = interrupted;
-      this.#result = {
-        filled, matched, remaining: this.#expenses.length - filled - matched,
-        readRows: pending.slice(0, filled).map(ordinal), pendingRows: pending.slice(filled).map(ordinal),
-        message: issuedError(error, 'OA 填写已暂停，请核对已填行后重新预览'),
-      };
+      result.message = issuedError(error, 'OA 填写已暂停，请核对已填行后重新预览');
+    } finally {
+      for (const { expense, ordinal } of mapped.values()) {
+        if (!detailed.has(expense.id)) finish(expense, ordinal, undefined, [], '本次尚未处理');
+      }
+      for (const record of this.#records) {
+        if (record.status === 'excluded' || mapped.has(record.id)) continue;
+        const reason = record.fields.kind === 'support' ? '行程单或支持附件不生成费用行' :
+          record.warnings[0] ?? '没有可写入的费用字段';
+        result.details.push({ expenseId: record.id, written: [], omitted: [], reason });
+      }
+      result.remaining = result.pendingRows.length;
+      this.#result = result;
+      this.#progress = null;
+    }
+  }
+
+  async #retryAttachments(includeTax: boolean) {
+    const failed = new Set(this.#attachmentResults.filter(({ status }) => status === 'failed').map(({ expenseId }) => expenseId));
+    if (!failed.size) return;
+    this.#preview = null;
+    this.#setProgress('核对 OA 附件');
+    try {
+      const [target] = this.targets();
+      const form = target && await readForm(target);
+      if (!form || !this.#isCurrent(target)) throw new ReimbursementError('请返回该发票所在的 OA 单据再重试');
+      const bindings = new Map<string, RowBinding>();
+      for (const expense of this.#expenses) {
+        const binding = this.#writtenRows.get(this.#expenseIdentity(expense));
+        if (binding) bindings.set(expense.id, binding);
+      }
+      const entries = planRows(form.rows, this.#expenses, includeTax,
+        { instance: form.instance, cap4: form.kind === 'cap4', bindings });
+      const rows = new Map(entries.filter(({ expenseId, status, rowKey, reason }) =>
+        failed.has(expenseId) && status === 'matched' && rowKey && !reason).map(({ expenseId, rowKey }) => [expenseId, rowKey!]));
+      if (!rows.size) throw new ReimbursementError('请先核对 OA 中的费用行再重试附件');
+      await this.#uploadInvoices(target, form, rows);
     } finally {
       this.#progress = null;
+    }
+  }
+
+  async #uploadInvoices(target: FormTarget, form: FormState, rows: ReadonlyMap<string, string>) {
+    const candidates = this.#expenses.flatMap((expense) => {
+      const row = form.rows.find(({ key }) => key === rows.get(expense.id));
+      if (!row || !expense.invoiceType.includes('电子') || row.fields.invoiceType !== expense.invoiceType) return [];
+      return expense.attachments.filter(({ role }) => role === 'original')
+        .map(({ sourceId }) => ({ row, expenseId: expense.id, sourceId }));
+    });
+    if (!candidates.length) return;
+    const label = '挂载电子发票到 OA';
+    this.#setProgress(label, 0, candidates.length);
+    for (const [index, candidate] of candidates.entries()) {
+      if (!this.#isCurrent(target)) return;
+      const { row, expenseId, sourceId } = candidate;
+      let result: AttachmentResult;
+      try {
+        const status = await this.#attachments.upload(target, form, row, this.#source(sourceId), () => this.#isCurrent(target));
+        result = { expenseId, sourceId, status };
+      } catch (error) {
+        result = { expenseId, sourceId, status: 'failed', message: issuedError(error, 'OA 附件上传失败，请核对原单') };
+      }
+      this.#attachmentResults = [
+        ...this.#attachmentResults.filter((item) => item.expenseId !== expenseId || item.sourceId !== sourceId),
+        result,
+      ];
+      this.#setProgress(label, index + 1, candidates.length);
     }
   }
 }

@@ -57,6 +57,9 @@ test('跳过周六日只保留工作日', () => {
     if (d.getDay() !== 0 && d.getDay() !== 6) expected.push(local(d));
   }
   assert.deepEqual(plan.tasks.map((t) => t.date), expected);
+  const weekendStart = { ...cfg, start: '2026-11-22', end: '2026-11-23' };
+  assert.deepEqual(buildMealPlan(weekendStart).tasks.map(({ date }) => date), ['2026-11-23']);
+  assert.deepEqual(buildMealPlan({ ...weekendStart, skipWeekend: false }).tasks.map(({ date }) => date), ['2026-11-22', '2026-11-23']);
 });
 
 test('备注只落在真正填入的日期上', () => {
@@ -79,6 +82,7 @@ test('多人按人员优先排序，各用各的编制', () => {
 
 test('规划器拒绝非法配置', () => {
   assert.throws(() => buildMealPlan(mealCfg({ start: '2026-10-09', end: '2026-10-08' })), /结束日期早于开始日期/);
+  assert.throws(() => buildMealPlan(mealCfg({ start: '2026-09-31' })), /请填写有效的起止日期/);
   assert.throws(() => buildMealPlan(mealCfg({ skipText: '2026-10-08~2026-10-09' })), /没有要填的日期/);
   assert.throws(() => buildMealPlan(mealCfg({ entries: [] })), /至少勾选一种补贴类型/);
   assert.throws(() => buildMealPlan(mealCfg({ people: [] })), /至少选择一名用餐人员/);

@@ -79,6 +79,7 @@ export interface WorkbenchUi {
   fontScale: number;
   material: 'mica' | 'solid';
   sidebarCollapsed: boolean;
+  mealUndertakerIsApplicant: boolean;
 }
 
 export function uiFromPreferences(
@@ -95,6 +96,7 @@ export function uiFromPreferences(
     fontScale: FONT_SCALES[prefs.fontSize],
     material,
     sidebarCollapsed: prefs.sidebarCollapsed,
+    mealUndertakerIsApplicant: prefs.mealUndertakerIsApplicant,
   };
 }
 

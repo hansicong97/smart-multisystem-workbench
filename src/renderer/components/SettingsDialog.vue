@@ -26,6 +26,17 @@
               >{{ choice.label }}</button>
             </div>
           </section>
+          <section class="preference-row">
+            <div>
+              <h3>OA 误餐补贴</h3>
+              <p class="small muted">打开误餐单时自动带入空白承担人。</p>
+            </div>
+            <label class="meal-check">
+              <input type="checkbox" :checked="ui?.mealUndertakerIsApplicant ?? true"
+                @change="emit('patch', { mealUndertakerIsApplicant: ($event.target as HTMLInputElement).checked })">
+              承担人同申请人
+            </label>
+          </section>
         </div>
       </DialogContent>
     </DialogPortal>

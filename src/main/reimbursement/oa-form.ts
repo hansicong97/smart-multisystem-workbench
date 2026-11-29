@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import type { FormPreview, OaFields, ReadyExpense } from '../../shared/reimbursement.js';
+import type { FillEntry, FillExpense, OaFields } from '../../shared/reimbursement.js';
 import { sameForm } from '../oa-form-target.js';
-import type { FormTarget } from '../oa-form-target.js';
+import type { FormIdentity, FormTarget } from '../oa-form-target.js';
 import { amountText, cents, ReimbursementError } from './batch.js';
 
 const fields = z.object({
@@ -9,7 +9,7 @@ const fields = z.object({
   invoiceType: z.string().max(200), amount: z.string().max(200), tax: z.string().max(200),
   invoiceNumber: z.string().max(200), summary: z.string().max(2000),
 });
-const rowSchema = z.object({ blank: z.boolean(), fields });
+const rowSchema = z.object({ blank: z.boolean(), fields, key: z.string().min(1).max(128), attachmentRef: z.string().max(128) });
 const formSchema = z.object({
   instance: z.string().min(1).max(128), account: z.string().min(1).max(128),
   accountKey: z.string().max(128), document: z.string().min(1).max(200), documentId: z.string().max(200),
@@ -19,8 +19,8 @@ const formSchema = z.object({
 export type FormState = z.infer<typeof formSchema>;
 type FormRow = z.infer<typeof rowSchema>;
 
-type FrameOperation = { type: 'read' } | {
-  type: 'write'; before: FormState; expense: OaFields; includeTax: boolean;
+type FrameOperation = { type: 'read' } | { type: 'identify' } | {
+  type: 'write'; before: FormState; expense: OaFields; fields: Array<keyof OaFields>; rowKey?: string;
 };
 
 // Serialized and evaluated in one authorized CAP4 frame. Keep all of its page
@@ -37,6 +37,7 @@ async function inForm(operation: FrameOperation) {
     calc?: (control: Control, all?: boolean) => unknown;
     formPreSubmitData?: (done: () => void) => unknown;
     __smswReimbursementForms?: WeakMap<HTMLTableElement, string>;
+    __smswReimbursementRows?: WeakMap<HTMLTableRowElement, string>;
   };
   let topDocument: Document | null = null;
   try { topDocument = window.top?.document ?? null; } catch { /* different allowed origin */ }
@@ -97,7 +98,7 @@ async function inForm(operation: FrameOperation) {
         !(result.invoiceType instanceof HTMLSelectElement)) return null;
     return result;
   };
-  const hasOtherContent = (row: HTMLTableRowElement, controlsForRow: Record<Field, Control>, justAddedByCap4 = false) => {
+  const hasOtherContent = (row: HTMLTableRowElement, controlsForRow: Record<Field, Control>) => {
     // The legacy OA page defines its own global Set constructor.
     const known: Control[] = Object.values(controlsForRow);
     for (const control of Object.values(controlsForRow)) {
@@ -108,7 +109,7 @@ async function inForm(operation: FrameOperation) {
       if (!model.data.value) return true;
       // CAP4 allocates an attachment reference for a newly inserted empty row.
       const editor = model.wrapper.querySelector<HTMLInputElement>('input[type=hidden][id$=_editAtt]');
-      return justAddedByCap4 && editor?.value === 'true' && /^\d{1,20}$/u.test(model.data.value) &&
+      return editor?.value === 'true' && /^-?\d{1,24}$/u.test(model.data.value) &&
         !label(model.wrapper) && !model.wrapper.querySelector('a[href]');
     };
     return Array.from(row.querySelectorAll<Control>('input,select,textarea')).some((input) => {
@@ -116,10 +117,11 @@ async function inForm(operation: FrameOperation) {
       if (!(input instanceof HTMLInputElement)) return true;
       if (input.type === 'file') return !!input.files?.length;
       if (['button', 'submit'].includes(input.type)) return false;
-      if (cap4 && input.type === 'hidden') {
+      if (cap4) {
         if (input.name === 'id' && input.closest('td')?.cellIndex === 0) return false;
         const model = fieldModel(input);
-        if (input.id.endsWith('_editAtt') && model?.data.inputType === 'attachment' && emptyAttachment(model)) return false;
+        if (model?.data.inputType === 'attachment' && emptyAttachment(model) &&
+            (input.id.endsWith('_editAtt') || input.id === model.data.name)) return false;
       }
       return true;
     }) || (cap4 && Array.from(row.querySelectorAll('[fieldval]')).some((wrapper) => {
@@ -131,7 +133,12 @@ async function inForm(operation: FrameOperation) {
     const wrapper = document.querySelector('[fieldval*="报销汇总-合计"]');
     return label(wrapper) || fieldModel(wrapper ?? document.body)?.data.value || '';
   };
-  const read = () => {
+  const uniqueIdentifier = (value: string) => /^-?\d{1,24}$/u.test(value) && !['0', '-1'].includes(value);
+  // The form's identity: which unique table, whose account, which document and
+  // which instance of that table. It does not depend on any row control being
+  // writable, so a form that is temporarily read-only is still recognized as
+  // the same one.
+  const identify = () => {
     const uri = new URL(location.href);
     const marker = document.querySelector('[data-reimbursement-document]');
     const title = [document.title, topDocument?.title ?? '', label(document.querySelector('h1'))].join(' ');
@@ -161,7 +168,30 @@ async function inForm(operation: FrameOperation) {
     }
     if (candidates.length !== 1) return null;
     const { table, header, columns } = candidates[0];
-    const rows = [];
+    // A detached/replaced table is a different form instance even if the
+    // document URL and visible fields are the same.
+    const instances = runtime.__smswReimbursementForms ??= new WeakMap();
+    let instance = instances.get(table);
+    if (!instance) {
+      instance = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+      instances.set(table, instance);
+    }
+    return {
+      table, header, columns,
+      identity: {
+        instance, account, accountKey: String(runtime.CurrentUserId ?? ''),
+        document: documentId || '新建差旅报销单', documentId,
+      },
+    };
+  };
+  // The full snapshot on top of the identity: every row must expose exactly
+  // one writable control per field, and the row keys and values are read.
+  const read = () => {
+    const form = identify();
+    if (!form) return null;
+    const { table, header, columns, identity } = form;
+    const { instance, account, accountKey, document, documentId } = identity;
+    const rows: Array<{ row: HTMLTableRowElement; fields: OaFields; blank: boolean; rowId: string; attachmentRef: string }> = [];
     const body = Array.from(table.rows).slice(header.rowIndex + 1);
     for (const row of body) {
       const rowHasFields = row.querySelector('input,select,textarea');
@@ -170,7 +200,11 @@ async function inForm(operation: FrameOperation) {
       if (!rowControls) return null;
       const fields = Object.fromEntries(keys.map((key) => [key, readControl(rowControls[key])])) as unknown as OaFields;
       const blank = Object.values(fields).every((value) => value === '') && !hasOtherContent(row, rowControls);
-      rows.push({ row, fields, blank });
+      const rowId = row.cells[0]?.querySelector<HTMLInputElement>('input[type=hidden][name=id]')?.value ?? '';
+      const attachmentArea = row.querySelectorAll('[id^="attachmentArea"]');
+      const attachmentRef = attachmentArea.length === 1 ? attachmentArea[0].id.slice('attachmentArea'.length) : '';
+      rows.push({ row, fields, blank, rowId: uniqueIdentifier(rowId) ? rowId : '',
+        attachmentRef: uniqueIdentifier(attachmentRef) ? attachmentRef : '' });
     }
     const root = table.closest('[data-reimbursement-document]') ?? table.parentElement;
     const trustedButton = (id: string, text: readonly string[]) => {
@@ -181,22 +215,28 @@ async function inForm(operation: FrameOperation) {
     const blankAdd = trustedButton('reimbursement-add-blank', ['空白新增', '新增费用明细']);
     const cloneAdd = trustedButton('reimbursement-add-clone', ['克隆新增']);
     if (!rows.length && !blankAdd) return null;
-    // A detached/replaced table is a different editable form instance even if
-    // the document URL and visible fields are the same.
-    const instances = runtime.__smswReimbursementForms ??= new WeakMap();
-    let instance = instances.get(table);
-    if (!instance) {
-      instance = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
-      instances.set(table, instance);
-    }
+    const ids = runtime.__smswReimbursementRows ??= new WeakMap();
+    const keyed = rows.map((entry) => {
+      let key = ids.get(entry.row);
+      if (!key) {
+        if (entry.rowId && rows.filter(({ rowId }) => rowId === entry.rowId).length === 1) key = 'row:' + entry.rowId;
+        else if (entry.attachmentRef && rows.filter(({ attachmentRef }) => attachmentRef === entry.attachmentRef).length === 1) key = 'attachment:' + entry.attachmentRef;
+        else key = instance + ':' + Math.random().toString(36).slice(2);
+        ids.set(entry.row, key);
+      }
+      return { ...entry, key };
+    });
+    if (keyed.some((entry, index) => keyed.findIndex(({ key }) => key === entry.key) !== index)) return null;
     const snapshot = {
       instance, account, accountKey: String(runtime.CurrentUserId ?? ''),
       document: documentId || '新建差旅报销单', documentId,
       kind: cap4 ? 'cap4' : 'native', total: cap4 ? cap4Total() : null,
-      rows: rows.map(({ blank, fields }) => ({ blank, fields })),
+      rows: keyed.map(({ blank, fields, key, attachmentRef }) => ({ blank, fields, key, attachmentRef })),
     };
-    return { snapshot, rows, columns, blankAdd, cloneAdd };
+    return { snapshot, rows: keyed, columns, blankAdd, cloneAdd };
   };
+  const identified = identify();
+  if (operation.type === 'identify') return identified?.identity ?? null;
   const current = read();
   if (operation.type === 'read') return current?.snapshot ?? null;
   if (!current || JSON.stringify(current.snapshot) !== JSON.stringify(operation.before)) {
@@ -213,11 +253,13 @@ async function inForm(operation: FrameOperation) {
     }
     return false;
   };
-  if (cap4 && (/[\r\n]/u.test(operation.expense.summary) || operation.expense.summary.length > 255)) {
-    return { error: '该 OA 模板的摘要需在一行内且长度最多 255 个字符' };
+  const selected = operation.rowKey ? current.rows.find(({ key }) => key === operation.rowKey) : null;
+  if (operation.rowKey && (!selected || selected.blank || operation.fields.some((key) => selected.fields[key]))) {
+    return { error: 'OA 费用行已变化，请核对后重试' };
   }
-  let row = current.rows.find((candidate) => candidate.blank)?.row;
+  let row = selected?.row ?? current.rows.find((candidate) => candidate.blank)?.row;
   let cloned = false;
+  let inherited: Field[] = [];
   if (!row) {
     const add = current.blankAdd ?? current.cloneAdd;
     const previous = current.rows.map((entry) => entry.row);
@@ -241,10 +283,13 @@ async function inForm(operation: FrameOperation) {
         const created = newRows[0];
         const addedControls = controls(created.row, current.columns);
         cloned = !!add && add === current.cloneAdd;
+        const cloneSource = current.rows.at(-1);
         if ((!cloned && Object.values(created.fields).some(Boolean)) || !addedControls ||
-            hasOtherContent(created.row, addedControls, cap4 && !add)) {
+            (cloned && keys.some((key) => created.fields[key] !== '' && created.fields[key] !== cloneSource?.fields[key])) ||
+            hasOtherContent(created.row, addedControls)) {
           return { error: '新增行包含未适配的原有内容，请在 OA 核对' };
         }
+        if (cloned) inherited = keys.filter((key) => !!created.fields[key] && !operation.fields.includes(key));
         row = created.row;
         break;
       }
@@ -252,6 +297,11 @@ async function inForm(operation: FrameOperation) {
     }
   }
   if (!row) return { error: '等待 OA 费用行超时，请回读后重试' };
+  const failure = (error: string) => {
+    const after = read();
+    const target = after?.rows.find((entry) => entry.row === row);
+    return { error, ...(after && sameForm(after.snapshot) && target && { rowKey: target.key }) };
+  };
   const changed = (control: Control) => {
     control.dispatchEvent(new Event('input', { bubbles: true }));
     control.dispatchEvent(new Event('change', { bubbles: true }));
@@ -301,15 +351,8 @@ async function inForm(operation: FrameOperation) {
     }
     return false;
   };
-  if (cloned && (!operation.includeTax || operation.expense.tax === '')) {
-    const tax = controls(row, current.columns)?.tax;
-    if (!tax) return { error: '无法清理新增行继承的税额' };
-    tax.value = '';
-    changed(tax);
-  }
   const writeField = async (key: Field) => {
-    if (key === 'tax' && (!operation.includeTax || operation.expense.tax === '')) return true;
-    const value = operation.expense[key];
+    const value = operation.fields.includes(key) ? operation.expense[key] : '';
     for (let attempt = 0; attempt < (cap4 ? 100 : 20); attempt += 1) {
       const control = controls(row, current.columns)?.[key];
       if (!row.isConnected) break;
@@ -346,13 +389,11 @@ async function inForm(operation: FrameOperation) {
     }
     return false;
   };
-  for (const key of keys) {
+  for (const key of keys.filter((field) => operation.fields.includes(field) || inherited.includes(field))) {
     if (cap4 && key === 'minor') continue;
-    if (!(await writeField(key))) return { error: 'OA 控件或下拉选项已变化，请在原页核对当前行' };
+    if (!(await writeField(key))) return failure('OA 控件或下拉选项已变化，请在原页核对当前行');
   }
   if (cap4) {
-    const amountField = controls(row, current.columns)?.amount;
-    if (!amountField) return { error: '找不到回读金额的 OA 控件' };
     // CAP4 uses this synchronization in its own dependent-select handler. It
     // updates the form session used by calculate, separately from the workflow.
     const synchronized = await new Promise<boolean>((resolve) => {
@@ -362,21 +403,30 @@ async function inForm(operation: FrameOperation) {
         resolve(true);
       });
     });
-    if (!synchronized) return { error: 'OA 表单计算会话未返回，请核对当前行后重试' };
-    runtime.calc?.(amountField, true);
-    const readNumber = (value: string) => Number(value.replace(/[,¥￥\s]/gu, ''));
-    for (let i = 0; i < 160; i += 1) {
-      const candidate = read();
-      if (candidate && !sameForm(candidate.snapshot)) return { error: '计算合计时 OA 表单已变化' };
-      if (candidate?.snapshot.total && !runtime.calculating) {
-        const subtotal = candidate.rows.reduce((sum, entry) => sum + Math.round(readNumber(entry.fields.amount) * 100), 0);
-        if (Math.round(readNumber(candidate.snapshot.total) * 100) === subtotal) break;
+    if (!synchronized) return failure('OA 表单计算会话未返回，请核对当前行后重试');
+    if (operation.fields.includes('amount') || operation.fields.includes('major')) {
+      const amountField = controls(row, current.columns)?.amount;
+      if (!amountField) return failure('找不到回读金额的 OA 控件');
+      runtime.calc?.(amountField, true);
+      const readNumber = (value: string) => Number(value.replace(/[,¥￥\s]/gu, ''));
+      for (let i = 0; i < 160; i += 1) {
+        const candidate = read();
+        if (candidate && !sameForm(candidate.snapshot)) return { error: '计算合计时 OA 表单已变化' };
+        if (candidate?.snapshot.total && !runtime.calculating) {
+          const subtotal = candidate.rows.reduce((sum, entry) => sum + Math.round(readNumber(entry.fields.amount) * 100), 0);
+          if (Math.round(readNumber(candidate.snapshot.total) * 100) === subtotal) break;
+        }
+        await delay();
       }
-      await delay();
     }
     // The full calculation rebuilds the dependent expense list. Select its
     // entry afterwards and let CAP4 perform the minor-specific calculation.
-    if (!(await writeField('minor'))) return { error: 'OA 费用小类联动未就绪，请在原页核对当前行' };
+    const existingMinor = selected?.fields.minor;
+    const minor = operation.fields.includes('minor') ? operation.expense.minor : existingMinor;
+    const actual = controls(row, current.columns)?.minor;
+    if (minor && actual && readControl(actual) !== minor && !await chooseCap4Minor(minor)) {
+      return failure('OA 费用小类联动未就绪，请在原页核对当前行');
+    }
   }
   await delay();
   const final = read();
@@ -387,7 +437,12 @@ async function inForm(operation: FrameOperation) {
     return { error: '填写时其他费用行发生变化，请在 OA 核对' };
   }
   const written = final.rows.findIndex((entry) => entry.row === row);
-  return written < 0 ? { error: '无法定位已写入的费用行' } : { snapshot: final.snapshot, index: written };
+  if (written < 0) return { error: '无法定位已写入的费用行' };
+  const retained = selected?.fields;
+  if (retained && keys.some((key) => !!retained[key] && final.rows[written].fields[key] !== retained[key])) {
+    return failure('OA 计算改变了原有费用字段，请在原页核对');
+  }
+  return { snapshot: final.snapshot, index: written };
 }
 
 export function formScript(operation: FrameOperation): string {
@@ -401,6 +456,21 @@ async function run(target: FormTarget, operation: FrameOperation): Promise<unkno
 export async function readForm(target: FormTarget): Promise<FormState | null> {
   try {
     const result = formSchema.safeParse(await run(target, { type: 'read' }));
+    return result.success && (!target.identity || sameForm(result.data, target.identity)) ? result.data : null;
+  } catch {
+    return null;
+  }
+}
+
+const identitySchema = formSchema.pick({ instance: true, account: true, accountKey: true, document: true, documentId: true });
+
+// Reads only the form's identity from the same trusted frame. It does not
+// touch the row controls, so it succeeds on a form that is temporarily
+// read-only. It is the same form only when the identity matches the one the
+// target was bound to; anything else reads as "not this form".
+export async function identifyForm(target: FormTarget): Promise<FormIdentity | null> {
+  try {
+    const result = identitySchema.safeParse(await run(target, { type: 'identify' }));
     return result.success && (!target.identity || sameForm(result.data, target.identity)) ? result.data : null;
   } catch {
     return null;
@@ -426,67 +496,104 @@ export function verifyFormTotal(form: FormState) {
   }
 }
 
-export function matchesExpense(row: OaFields, expense: OaFields, includeTax: boolean): boolean {
-  return mismatches(row, expense, includeTax).length === 0;
-}
-
-function mismatches(row: OaFields, expense: OaFields, includeTax: boolean) {
+function mismatches(row: OaFields, expense: OaFields, fields: readonly (keyof OaFields)[]) {
   const summary = (value: string) => value.replace(/\r\n/gu, '\n').trim();
   const comparisons = [
-    ['费用大类', expense.major, row.major, row.major === expense.major],
-    ['费用小类', expense.minor, row.minor, row.minor === expense.minor],
-    ['日期', expense.date, row.date, row.date.replaceAll('/', '-') === expense.date],
-    ['发票类型', expense.invoiceType, row.invoiceType, row.invoiceType === expense.invoiceType],
-    ['价税合计', expense.amount, row.amount, normalizedAmount(row.amount) === cents(expense.amount)],
-    ['税额', expense.tax, row.tax, !includeTax || (expense.tax === '' ? row.tax === '' : normalizedAmount(row.tax) === cents(expense.tax))],
-    ['票号', expense.invoiceNumber, row.invoiceNumber, row.invoiceNumber === expense.invoiceNumber],
-    ['摘要', expense.summary, row.summary, summary(row.summary) === summary(expense.summary)],
+    ['major', '费用大类', expense.major, row.major, row.major === expense.major],
+    ['minor', '费用小类', expense.minor, row.minor, row.minor === expense.minor],
+    ['date', '日期', expense.date, row.date, row.date.replaceAll('/', '-') === expense.date],
+    ['invoiceType', '发票类型', expense.invoiceType, row.invoiceType, row.invoiceType === expense.invoiceType],
+    ['amount', '价税合计', expense.amount, row.amount, normalizedAmount(row.amount) === cents(expense.amount)],
+    ['tax', '税额', expense.tax, row.tax, normalizedAmount(row.tax) === cents(expense.tax)],
+    ['invoiceNumber', '票号', expense.invoiceNumber, row.invoiceNumber, row.invoiceNumber === expense.invoiceNumber],
+    ['summary', '摘要', expense.summary, row.summary, summary(row.summary) === summary(expense.summary)],
   ] as const;
-  return comparisons.filter(([, , , equal]) => !equal);
+  return comparisons.filter(([field, , , , equal]) => fields.includes(field) && !equal);
 }
 
-const identity = (row: OaFields) => row.invoiceNumber
-  ? 'invoice:' + row.invoiceNumber
-  : 'subsidy:' + row.minor + ':' + row.date.replaceAll('/', '-');
+const identity = (row: OaFields) => row.invoiceNumber ? 'invoice:' + row.invoiceNumber :
+  row.minor === '出差补贴' && row.date ? 'subsidy:' + row.date.replaceAll('/', '-') : '';
 
-export function planRows(rows: readonly FormRow[], expenses: readonly ReadyExpense[], includeTax: boolean): FormPreview['entries'] {
-  const occupied = rows.filter((row) => !row.blank).map((row) => row.fields);
+export function fieldsToFill(expense: OaFields, includeTax: boolean, cap4 = false): Array<keyof OaFields> {
+  const keys = ['major', 'minor', 'date', 'invoiceType', 'amount', 'tax', 'invoiceNumber', 'summary'] as const;
+  return keys.filter((key) => expense[key] !== '' && (key !== 'tax' || includeTax) &&
+    (key !== 'summary' || !cap4 || (!/[\r\n]/u.test(expense.summary) && expense.summary.length <= 255)));
+}
+
+export interface RowBinding { key: string; instance: string; fields: OaFields }
+
+export function planRows(
+  rows: readonly FormRow[], expenses: readonly FillExpense[], includeTax: boolean,
+  options?: { instance: string; cap4: boolean; bindings: ReadonlyMap<string, RowBinding> },
+): FillEntry[] {
+  const occupied = rows.filter((row) => !row.blank);
   const counts = new Map<string, number>();
   for (const expense of expenses) {
     const key = identity(expense);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
+    if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  return expenses.map((expense) => {
+  const entries = expenses.map((expense): FillEntry => {
     const expenseId = expense.id;
-    if ((counts.get(identity(expense)) ?? 0) > 1) {
+    const plannedFields = fieldsToFill(expense, includeTax, options?.cap4);
+    const key = identity(expense);
+    if (!plannedFields.length) return { expenseId, status: 'conflict', reason: '没有可写入的费用字段' };
+    if ((counts.get(key) ?? 0) > 1) {
       return { expenseId, status: 'conflict', reason: '批次内存在 OA 无法区分的费用' };
     }
-    const matches = occupied.filter((row) => identity(row) === identity(expense));
-    if (!matches.length) return { expenseId, status: 'new' };
-    if (matches.length === 1 && matchesExpense(matches[0], expense, includeTax)) return { expenseId, status: 'matched' };
-    return { expenseId, status: 'conflict', reason: 'OA 已有相同票号或日期的费用，请核对字段和金额' };
+    const binding = options?.bindings.get(expenseId);
+    const matches = key ? occupied.filter(({ fields }) => identity(fields) === key) : [];
+    const bound = binding && occupied.find((row) => row.key === binding.key &&
+      (binding.instance === options?.instance || (['row:', 'attachment:'].some((prefix) => binding.key.startsWith(prefix)) &&
+        Object.entries(binding.fields).some(([field, value]) => value && row.fields[field as keyof OaFields] === value))));
+    if (matches.length > 1 || (matches[0] && bound && matches[0] !== bound)) {
+      return { expenseId, status: 'conflict', reason: 'OA 存在多条可能对应的费用，请核对明细' };
+    }
+    const match = matches[0] ?? bound;
+    if (!match) {
+      if (binding && !identity(binding.fields)) {
+        return { expenseId, status: 'conflict', reason: '无法确认上次为此票据填写的行，请先在 OA 核对' };
+      }
+      return { expenseId, status: 'new', fields: plannedFields };
+    }
+    const differences = mismatches(match.fields, expense, plannedFields);
+    const fields = differences.filter(([field]) => !match.fields[field]).map(([field]) => field);
+    const conflicts = differences.filter(([field]) => !!match.fields[field]);
+    const reason = conflicts.length ? '原有' + conflicts.map(([, label]) => label).join('、') + '与票据不同，保留原值' : undefined;
+    if (fields.length) return { expenseId, status: 'update', rowKey: match.key, fields, reason };
+    return { expenseId, rowKey: match.key, status: reason ? 'conflict' : 'matched', reason };
   });
+  const rowClaims = new Map<string, number>();
+  for (const { rowKey } of entries) {
+    if (rowKey) rowClaims.set(rowKey, (rowClaims.get(rowKey) ?? 0) + 1);
+  }
+  return entries.map((entry) => entry.rowKey && (rowClaims.get(entry.rowKey) ?? 0) > 1
+    ? { expenseId: entry.expenseId, status: 'conflict', reason: '多份票据可能对应同一条 OA 费用，请核对明细' }
+    : entry);
 }
 
-export async function writeExpense(target: FormTarget, before: FormState, expense: ReadyExpense, includeTax: boolean) {
+export class ExpenseWriteError extends ReimbursementError {
+  constructor(message: string, readonly rowKey?: string) { super(message); }
+}
+
+export async function writeExpense(target: FormTarget, before: FormState, expense: FillExpense, entry: FillEntry) {
   const { major, minor, date, invoiceType, amount, tax, invoiceNumber, summary } = expense;
+  const fieldsToWrite = entry.fields ?? [];
   const written = await run(target, { type: 'write', before, expense: {
     major, minor, date, invoiceType, amount, tax, invoiceNumber, summary,
-  }, includeTax });
+  }, fields: fieldsToWrite, rowKey: entry.rowKey });
   const result = z.union([
     z.object({ snapshot: formSchema, index: z.number().int().nonnegative() }),
-    z.object({ error: z.string().max(300) }),
+    z.object({ error: z.string().max(300), rowKey: z.string().max(128).optional() }),
   ]).safeParse(written);
   if (!result.success) throw new ReimbursementError('未读回当前费用行，请在 OA 核对');
-  if ('error' in result.data) throw new ReimbursementError(result.data.error);
+  if ('error' in result.data) throw new ExpenseWriteError(result.data.error, result.data.rowKey);
   const row = result.data.snapshot.rows[result.data.index];
-  const differences = row ? mismatches(row.fields, expense, includeTax) : [];
+  const differences = row ? mismatches(row.fields, expense, fieldsToWrite) : [];
   if (!row || row.blank || differences.length) {
-    const description = differences.slice(0, 3).map(([name, planned, read]) =>
+    const description = differences.slice(0, 3).map(([, name, planned, read]) =>
       name + '（清单 ' + (planned.slice(0, 48) || '空白') + '，OA ' + (read.slice(0, 48) || '空白') + '）');
-    throw new ReimbursementError('第 ' + (result.data.index + 1) + ' 行回读不一致' +
-      (description.length ? ' · ' + description.join('、') : '') + '。请在原页核对后重新预览');
+    throw new ExpenseWriteError('第 ' + (result.data.index + 1) + ' 行回读不一致' +
+      (description.length ? ' · ' + description.join('、') : '') + '。请在原页核对后重新预览', row?.key);
   }
-  verifyFormTotal(result.data.snapshot);
-  return result.data.snapshot;
+  return { snapshot: result.data.snapshot, row };
 }

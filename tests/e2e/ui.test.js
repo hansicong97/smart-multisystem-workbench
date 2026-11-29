@@ -176,8 +176,8 @@ test('统一界面边界、侧栏、设置与偏好持久化', { timeout: 150_00
   await t.test('设置覆盖网页时隐藏视图，Esc 恢复边界与焦点', async () => {
     await byName(shell, 'button', '设置').click();
     await shell.getByRole('dialog').waitFor();
-    // 统一界面后设置只剩字号与外观两行，无界面风格切换。
-    assert.equal(await shell.locator('.preference-row').count(), 2);
+    assert.equal(await shell.locator('.preference-row').count(), 3);
+    assert.equal(await byName(shell, 'checkbox', '承担人同申请人').isChecked(), true);
     await retry(async () => assert.equal(await visibleViewCount(electron), 0));
     await shell.keyboard.press('Escape');
     await shell.getByRole('dialog').waitFor({ state: 'hidden' });
@@ -243,6 +243,8 @@ test('统一界面边界、侧栏、设置与偏好持久化', { timeout: 150_00
   await t.test('偏好重启恢复', async () => {
     await byName(shell, 'button', '设置').click();
     await byName(shell, 'button', '浅色').click();
+    await byName(shell, 'checkbox', '承担人同申请人').uncheck();
+    await retry(async () => assert.equal((await shellState(shell)).ui.mealUndertakerIsApplicant, false));
     await retry(async () => assert.equal(await shell.evaluate(() => document.documentElement.dataset.appearance), 'light'));
     await shell.keyboard.press('Escape');
     await retry(async () => assert.equal(await visibleViewCount(electron), 1));
@@ -259,8 +261,9 @@ test('统一界面边界、侧栏、设置与偏好持久化', { timeout: 150_00
     assert.equal(state.ui.fontScale, 1.15);
     assert.equal(state.ui.host, 'win32');
     assert.equal(state.ui.sidebarCollapsed, true);
+    assert.equal(state.ui.mealUndertakerIsApplicant, false);
     const saved = JSON.parse(await readFile(join(profile, 'preferences.json'), 'utf8'));
-    assert.deepEqual(saved, { appearance: 'light', fontSize: 'large', sidebarCollapsed: true });
+    assert.deepEqual(saved, { appearance: 'light', fontSize: 'large', sidebarCollapsed: true, mealUndertakerIsApplicant: false });
     assert.equal(await instance.shell.evaluate(() => document.documentElement.dataset.appearance), 'light');
     // 重启后保持图标栏，直到用户主动展开。
     assert.equal((await slotRect(instance.shell)).x, 57);

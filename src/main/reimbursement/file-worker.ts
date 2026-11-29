@@ -3,7 +3,7 @@ import type { ImportIssue, InvoiceRecord, ReadyExpense } from '../../shared/reim
 import { ReimbursementError } from './batch.js';
 import { resolveV2Attachment } from './csv-v2.js';
 import type { V2Batch } from './csv-v2.js';
-import { parseInvoicePage, suggestAttachmentLinks } from './invoice-parse.js';
+import { parseInvoiceDocument, suggestAttachmentLinks } from './invoice-parse.js';
 import { readPdfPages, renderPdfPage } from './pdf.js';
 import { directPdf, importPdfSources, IMPORT_LIMITS, SourceStore } from './sources.js';
 import type { StoredPdf } from './sources.js';
@@ -31,12 +31,14 @@ async function execute(task: FileTask) {
   if (task.type === 'image') return renderPdfPage(task.source, task.page);
   if (task.type === 'files') {
     const records: InvoiceRecord[] = [];
+    let pageCount = 0;
     const result = await importPdfSources(task.paths, task.folder, async (source) => {
       const pages = await readPdfPages(source);
-      if (records.length + pages.length > IMPORT_LIMITS.entries) {
+      if (pageCount + pages.length > IMPORT_LIMITS.entries) {
         throw new ReimbursementError('批次票据页数已达上限，请分批导入');
       }
-      records.push(...pages.map((text, index) => parseInvoicePage(text, source.id, index + 1)));
+      records.push(...parseInvoiceDocument(pages, source.id));
+      pageCount += pages.length;
     }, update);
     suggestAttachmentLinks(records);
     return { ...result, records, expenses: [] } satisfies ImportResult;
@@ -61,7 +63,9 @@ async function execute(task: FileTask) {
     if (source.sha256 !== entry.sha256 || entry.page > (pagesBySource.get(source.id) ?? 0)) {
       throw new ReimbursementError('附件清单的指纹或页码与原件不符');
     }
-    expenseById.get(entry.expenseId)?.attachments.push({ sourceId: source.id, page: entry.page, role: entry.role });
+    expenseById.get(entry.expenseId)?.attachments.push({
+      sourceId: source.id, page: entry.page, role: entry.role, manifestIndex: index,
+    });
   }
   update(task.batch.attachments.length, task.batch.attachments.length);
   return { sources: store.sources, expenses: task.batch.expenses, records: [], issues: [] } satisfies ImportResult;

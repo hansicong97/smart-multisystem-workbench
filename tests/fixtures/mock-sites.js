@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
 import { reimbursementPage } from './reimbursement-form.js';
 
 const labels = { oa: 'OA', gitlab: 'GitLab', zentao: '禅道' };
@@ -100,13 +101,24 @@ function writableName(fieldId, displayName) {
 // A synthetic CAP4 meal-allowance form: header-keyed detail grid, applicant /
 // undertaker / total fields, and the row toolbar. Served from the same origin
 // inside #zwIframe like the travel form, distinguished by moduleId.
-function mealFormPage() {
+function mealFormPage(existingUndertaker) {
+  const applicant = JSON.stringify({ name: 'field0003', inputType: 'member', value: '-277469390601667094' });
+  const undertakerId = existingUndertaker ? 'Member|222222222222222222' : '';
+  const undertaker = JSON.stringify({ name: 'field0073', isMasterFiled: 'true', inputType: 'member', value: undertakerId });
   return `<!doctype html>
     <html lang="zh-CN"><head><meta charset="utf-8"><title>误餐补贴表单</title>
     <link rel="stylesheet" href="/fixture.css"><script src="/fixture-meal.js" defer></script></head>
     <body><main data-meal-document="OA-MEAL-001">
-    <p>申请人：<span id="field0003">张三</span></p>
-    <p>承担人：<input type="hidden" id="field0073" value=""><input type="text" id="field0073_txt" value="" aria-label="承担人"></p>
+    <table>
+      <tr><td>申请人</td><td><span fieldval='${applicant}'><span id="field0003">张三</span></span></td>
+        <td>申请A级单位</td><td>一级部门</td><td>申请B级单位</td><td>二级部门</td><td>申请C级单位</td><td>三级部门</td></tr>
+      <tr><td>承担人</td><td><span id="field0073_span" class="edit_class" fieldval='${undertaker}'>
+        <input type="hidden" id="field0073" value="${undertakerId}">
+        <input type="text" id="field0073_txt" value="${existingUndertaker ? '李四' : ''}" aria-label="承担人"
+          comptype="selectPeople" _inited="1" readonly></span></td>
+        <td>承担A级单位</td><td id="meal-unit-a"></td><td>承担B级单位</td><td id="meal-unit-b"></td>
+        <td>承担C级单位</td><td id="meal-unit-c"></td></tr>
+    </table>
     <p>合计：<span id="field0015">0.00</span> 元</p>
     <table class="xdRepeatingTable" id="formson_200">
       <tr><th>序号</th><th>申请日期</th><th>补贴类型</th><th>用餐人员编制</th><th>姓名（A编）</th><th>姓名（B编）</th><th>补贴金额</th><th>当日已补贴次数来源</th><th>当日已补贴次数</th><th>备注</th></tr>
@@ -139,8 +151,8 @@ function listen(server) {
 }
 
 export async function startMockSites() {
-  const [style, script, formScript, mealScript, reimbursementScript] = await Promise.all(
-    ['fixture.css', 'fixture.js', 'fixture-form.js', 'fixture-meal.js', 'fixture-reimbursement.js'].map((name) =>
+  const [style, script, formScript, mealScript, reimbursementScript, uploadScript] = await Promise.all(
+    ['fixture.css', 'fixture.js', 'fixture-form.js', 'fixture-meal.js', 'fixture-reimbursement.js', 'fixture-attachment.js'].map((name) =>
     readFile(new URL(name, import.meta.url), 'utf8'),
   ));
   let siteOrigin;
@@ -171,6 +183,26 @@ export async function startMockSites() {
     if (path === '/fixture-form.js') return send('text/javascript', formScript);
     if (path === '/fixture-meal.js') return send('text/javascript', mealScript);
     if (path === '/fixture-reimbursement.js') return send('text/javascript', reimbursementScript);
+    if (path === '/fixture-attachment.js') return send('text/javascript', uploadScript);
+    if (isSite && path === '/seeyon/fileUpload.do') {
+      if (request.method === 'POST') {
+        const hash = createHash('sha256');
+        let bytes = 0;
+        for await (const chunk of request) {
+          bytes += chunk.length;
+          hash.update(chunk);
+        }
+        if (!bytes) {
+          response.writeHead(400);
+          return response.end();
+        }
+        return send('text/plain', hash.digest('hex'));
+      }
+      return send('text/html', '<!doctype html><html lang="zh-CN"><meta charset="utf-8">' +
+        '<title>上传本地文件</title><script src="/fixture-attachment.js" defer></script>' +
+        '<input id="file1" type="file" multiple><button type="button" id="b1">确定</button>' +
+        '<button type="button" id="b2">取消</button></html>');
+    }
     if (path === '/frame') return send('text/html', html('外层 iframe', `
       <a href="${otherOrigin}/oa/popup" target="_blank">从 iframe 打开 OA 子页</a>
       <iframe title="内层 iframe" src="${otherOrigin}/inner-frame"></iframe>`));
@@ -197,6 +229,7 @@ export async function startMockSites() {
     }
     if (isSite && path === '/oa/meal') {
       if (!signedIn) return redirect(oaLogin);
+      const bearer = new URL(request.url, siteOrigin).searchParams.get('bearer') === 'existing' ? '&bearer=existing' : '';
       // The batch-fill panel is a tall fixed overlay; give the form frame the
       // full viewport so the panel (which scrolls internally) stays clickable.
       return send('text/html', `<!doctype html>
@@ -204,7 +237,7 @@ export async function startMockSites() {
         <link rel="stylesheet" href="/fixture.css">
         <style>main{padding:8px}iframe#zwIframe{height:calc(100vh - 16px)}</style></head>
         <body><main>
-        <iframe id="zwIframe" title="表单 iframe" src="${siteOrigin}/seeyon/content/content.do?method=index&moduleId=synthetic-meal"></iframe>
+        <iframe id="zwIframe" title="表单 iframe" src="${siteOrigin}/seeyon/content/content.do?method=index&moduleId=synthetic-meal${bearer}"></iframe>
         </main></body></html>`);
     }
     if (isSite && path === '/oa/reimbursement') {
@@ -221,7 +254,8 @@ export async function startMockSites() {
     if (isSite && path === '/seeyon/content/content.do') {
       const moduleId = new URL(request.url, siteOrigin).searchParams.get('moduleId');
       if (moduleId === 'synthetic-reimbursement') return send('text/html', reimbursementPage(new URL(request.url, siteOrigin)));
-      return send('text/html', moduleId === 'synthetic-meal' ? mealFormPage() : formPage());
+      return send('text/html', moduleId === 'synthetic-meal'
+        ? mealFormPage(new URL(request.url, siteOrigin).searchParams.get('bearer') === 'existing') : formPage());
     }
     if (isSite && path === '/ws/entry') return redirect(signedIn ? timeHome : oaLogin);
     if (isSite && path === timeHome) {

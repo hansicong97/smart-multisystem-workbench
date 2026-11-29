@@ -46,6 +46,8 @@
 }
 .assistant-panel-large { width: min(100%, 826px); height: min(100%, 535px); box-shadow: var(--dialog-shadow); }
 .assistant-panel-large > .assistant-tools { display: flex; flex: 1; overflow: hidden; padding: 0; }
+.assistant-layer-large:has(.reimb-preview) { padding: clamp(10px, 1.4vw, 18px); }
+.assistant-panel-large:has(.reimb-preview) { width: min(100%, 1080px); height: min(100%, 660px); }
 
 .assistant-action {
   min-height: 32px;

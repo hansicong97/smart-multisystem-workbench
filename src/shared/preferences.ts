@@ -12,12 +12,14 @@ export interface Preferences {
   appearance: Appearance;
   fontSize: FontSize;
   sidebarCollapsed: boolean;
+  mealUndertakerIsApplicant: boolean;
 }
 
 export const preferencesPatch = z.object({
   appearance: z.enum(APPEARANCES).optional(),
   fontSize: z.enum(FONT_SIZES).optional(),
   sidebarCollapsed: z.boolean().optional(),
+  mealUndertakerIsApplicant: z.boolean().optional(),
 }).strict();
 
 export type PreferencesPatch = z.infer<typeof preferencesPatch>;
@@ -27,6 +29,7 @@ export function defaultPreferences(): Preferences {
     appearance: 'system',
     fontSize: 'standard',
     sidebarCollapsed: false,
+    mealUndertakerIsApplicant: true,
   };
 }
 
@@ -43,5 +46,7 @@ export function parsePreferences(value: unknown): Preferences {
     appearance: pick(APPEARANCES, 'appearance', defaults.appearance),
     fontSize: pick(FONT_SIZES, 'fontSize', defaults.fontSize),
     sidebarCollapsed: typeof record.sidebarCollapsed === 'boolean' ? record.sidebarCollapsed : false,
+    mealUndertakerIsApplicant: typeof record.mealUndertakerIsApplicant === 'boolean'
+      ? record.mealUndertakerIsApplicant : defaults.mealUndertakerIsApplicant,
   };
 }

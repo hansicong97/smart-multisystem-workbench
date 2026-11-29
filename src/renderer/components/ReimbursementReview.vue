@@ -101,6 +101,7 @@
 import { computed, ref, watch } from 'vue';
 import { CATEGORY_MINORS, DATE_SOURCES, EXPENSE_CATEGORIES, INVOICE_TYPES } from '../../shared/reimbursement.js';
 import type { InvoiceFields, ReimbursementCommand, ReimbursementReply, ReimbursementState } from '../../shared/reimbursement.js';
+import { useReimbursementPage } from '../reimbursement-page.js';
 
 const props = defineProps<{
   state: ReimbursementState;
@@ -120,8 +121,6 @@ const minors = computed(() => draft.value?.category ? CATEGORY_MINORS[draft.valu
 const linkable = computed(() => props.state.records.filter(({ sourceId, fields, status }) =>
   sourceId !== selected.value?.sourceId && fields.kind === 'expense' && status !== 'excluded'));
 const page = ref(1);
-const image = ref<ReimbursementReply['image']>();
-const imageError = ref('');
 
 function location(id: string) {
   return props.state.sources.find((item) => item.id === id)?.locations[0] ?? 'PDF 原件';
@@ -135,21 +134,7 @@ watch(() => selected.value?.id, () => {
   page.value = selected.value?.page ?? 1;
 }, { immediate: true });
 
-watch([() => source.value?.id, page, () => props.visible], async ([id, number, visible], _previous, invalidate) => {
-  if (!id || !visible) return;
-  let current = true;
-  invalidate(() => { current = false; });
-  image.value = undefined;
-  imageError.value = '';
-  try {
-    const reply = await props.run({ type: 'pageImage', sourceId: id, page: number });
-    if (!current) return;
-    image.value = reply.image;
-    imageError.value = reply.error ?? '原件预览不可用';
-  } catch {
-    if (current) imageError.value = '原件预览不可用';
-  }
-}, { immediate: true });
+const { image, imageError } = useReimbursementPage(() => source.value?.id, page, () => props.visible, props.run);
 
 function categoryChanged() {
   if (!draft.value) return;

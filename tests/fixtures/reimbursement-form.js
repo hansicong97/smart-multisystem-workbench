@@ -33,7 +33,9 @@ export function reimbursementPage(url) {
   const cells = fields.map((spec, index) => '<td>' + input(spec, cap4, index) + '</td>').join('');
   const file = '<input type="file" accept=".pdf" aria-label="本行附件">';
   const attachment = cap4
-    ? '<span fieldval=\'{"inputType":"attachment","value":""}\'><input type="hidden" id="fixture_editAtt" value="true">' + file + '</span>'
+    ? '<span fieldval=\'{"inputType":"attachment","value":""}\'><input type="text" hidden id="field0273" name="field0273">' +
+      '<div><span class="affix_16" onclick="insertAttachmentPoi()" role="button" aria-label="添加发票"></span></div>' +
+      '<input type="hidden" id="fixture_editAtt" value="true"></span>'
     : file;
   const row = '<tr class="data-row">' + (cap4 ? '<td><input type="hidden" name="id" value="fixture-row">1</td>' : '') +
     cells + '<td>' + attachment + '</td></tr>';

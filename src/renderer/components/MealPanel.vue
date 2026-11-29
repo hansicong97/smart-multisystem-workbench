@@ -1,12 +1,16 @@
 <template>
-  <form class="meal-tool" @submit.prevent="prepare">
+  <form class="meal-tool" @submit.prevent="fill()">
     <h3>误餐补贴</h3>
     <fieldset :disabled="!!busy">
+      <label class="meal-check"><input type="checkbox" :checked="ui?.mealUndertakerIsApplicant ?? true"
+        @change="dispatch({ type: 'setPreference', patch: { mealUndertakerIsApplicant: ($event.target as HTMLInputElement).checked } })">
+        承担人同申请人
+      </label>
       <details :open="peopleOpen" @toggle="peopleOpen = ($event.target as HTMLDetailsElement).open">
         <summary>{{ selectionLabel }}</summary>
         <div class="meal-people">
           <div v-for="person in roster" :key="person.id" class="meal-person">
-            <label><input v-model="checked" type="checkbox" :value="person.id"> {{ person.name }}{{ person.isSelf ? '（我）' : '' }}</label>
+            <label><input v-model="checked" type="checkbox" :value="person.id"> {{ person.name }}{{ person.isSelf ? '（申请人）' : '' }}</label>
             <select v-model="person.org" :aria-label="person.name + '的编制'" @change="savePeople">
               <option v-for="org in mealOrg.options" :key="org">{{ org }}</option>
             </select>
@@ -36,10 +40,16 @@
         </label>
       </div>
       <label class="meal-check"><input v-model="clearFirst" type="checkbox"> 填入前清空已有明细</label>
-      <button type="submit" class="assistant-action assistant-primary" :disabled="!roster.length">预览误餐填写</button>
+      <div class="assistant-actions">
+        <button type="submit" class="assistant-action assistant-primary" :disabled="!roster.length">
+          {{ clearFirst ? '清空并填写' : '直接填写' }}
+        </button>
+        <button type="button" class="assistant-action" :disabled="!roster.length" @click="prepare">预览误餐填写</button>
+      </div>
     </fieldset>
     <p v-if="busy" class="meal-status" role="status">{{ busy }}</p>
     <p v-if="error" class="meal-error" role="alert">{{ error }}</p>
+    <p v-if="undertakerNotice" class="meal-status" role="status">{{ undertakerNotice }}</p>
     <section v-if="preview" class="meal-checkpoint" aria-label="误餐填写预览">
       <strong>{{ preview.document }}</strong>
       <span>{{ preview.first }} 至 {{ preview.last }} · {{ preview.rows }} 行 · 预计 ¥{{ preview.sum.toFixed(2) }}</span>
@@ -49,13 +59,14 @@
       <strong v-if="preview.clear">本次将清空已有误餐明细后填写。</strong>
       <p v-if="preview.blocked" class="meal-error" role="alert">{{ preview.blocked }}</p>
       <div class="assistant-actions">
-        <button type="button" class="assistant-action assistant-primary" :disabled="!!busy || !!preview.blocked" @click="fill">确认填写</button>
+        <button type="button" class="assistant-action assistant-primary" :disabled="!!busy || !!preview.blocked" @click="fill(preview.token)">确认填写</button>
         <button type="button" class="assistant-action" @click="preview = undefined">取消</button>
       </div>
     </section>
     <section v-if="result" class="meal-checkpoint" aria-label="误餐填写结果">
       <strong role="status">{{ result.message }}</strong>
       <span>已回读 {{ result.read.length }} 行 · 已匹配 {{ result.matched }} 行 · 待处理 {{ result.pending.length }} 行</span>
+      <span>{{ firstDayStatus }}</span>
       <span v-if="result.total">OA 合计 ¥{{ result.total }}</span>
       <details v-if="result.read.length"><summary>已回读明细</summary><ol><li v-for="item in result.read" :key="item">{{ item }}</li></ol></details>
       <details v-if="result.pending.length" open><summary>待处理明细</summary><ol><li v-for="item in result.pending" :key="item">{{ item }}</li></ol></details>
@@ -67,10 +78,11 @@
 import { computed, reactive, ref, watch } from 'vue';
 import { mealOrg, mealType } from '../../shared/assistant.js';
 import type { MealCommand, MealInput, MealPreview, MealReply, MealResult, MealRosterPerson, PageAssistant } from '../../shared/assistant.js';
+import { useWorkbench } from '../store.js';
 import AppIcon from './AppIcon.vue';
 
 const props = defineProps<{ target: PageAssistant; visible: boolean }>();
-const api = window.workbench;
+const { api, ui, dispatch } = useWorkbench();
 const checked = ref<string[]>([]);
 const roster = ref<MealRosterPerson[]>([]);
 const peopleOpen = ref(false);
@@ -81,8 +93,17 @@ const entries = ref<MealInput['entries']>([...mealType.options]);
 const clearFirst = ref(false);
 const busy = ref('');
 const error = ref('');
+const undertakerNotice = ref('');
 const preview = ref<MealPreview>();
 const result = ref<MealResult>();
+const firstDayStatus = computed(() => {
+  const day = result.value?.firstDay;
+  if (!day) return '';
+  if (!day.planned) return `开始日期 ${day.date} 已按筛选条件跳过`;
+  const pending = day.planned - day.written - day.matched;
+  const details = [day.written && `填入 ${day.written} 行`, day.matched && `原单已有 ${day.matched} 行`, pending && `待处理 ${pending} 行`];
+  return `开始日期 ${day.date} · ${details.filter(Boolean).join(' · ')}`;
+});
 
 const today = new Date();
 const ymd = (date: Date) => [date.getFullYear(), date.getMonth() + 1, date.getDate()]
@@ -126,6 +147,7 @@ async function load() {
   const reply = await request({ type: 'state' });
   if (!reply.roster) return;
   roster.value = reply.roster;
+  undertakerNotice.value = reply.undertakerNotice ?? '';
   onlyApplicant();
   result.value = reply.result;
 }
@@ -145,8 +167,9 @@ function remove(id: string) {
 }
 
 async function readPeople() {
-  const { peopleInForm } = await request({ type: 'readPeople' });
+  const { peopleInForm, undertakerNotice: notice } = await request({ type: 'readPeople' });
   if (!peopleInForm) return;
+  undertakerNotice.value = notice ?? '';
   const read = peopleInForm.filter(({ isSelf }) => !isSelf);
   const ids = read.map(({ id }) => id);
   roster.value = [...roster.value.filter(({ isSelf }) => isSelf), ...read,
@@ -157,20 +180,28 @@ async function readPeople() {
   await savePeople();
 }
 
-async function prepare() {
-  preview.value = undefined;
+function canFill() {
+  if (!dates.start || !dates.end) {
+    error.value = '请选择有效的开始日期和结束日期';
+    return false;
+  }
   if (!checked.value.length || !selected.value.length || !entries.value.length) {
     error.value = '请选择用餐人员和补贴类型';
-    return;
+    return false;
   }
+  return true;
+}
+
+async function prepare() {
+  preview.value = undefined;
+  if (!canFill()) return;
   const revision = props.target.revision;
   const reply = await request({ type: 'preview', input: input.value }, '核对 OA 误餐明细');
   if (props.visible && props.target.revision === revision) preview.value = reply.preview;
 }
 
-async function fill() {
-  if (!preview.value) return;
-  const { token } = preview.value;
+async function fill(token?: string) {
+  if (!canFill()) return;
   preview.value = undefined;
   result.value = undefined;
   const reply = await request({ type: 'fill', token, input: input.value }, '填写并回读 OA');

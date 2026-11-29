@@ -1,12 +1,12 @@
 import { session, webFrameMain, WebContentsView } from 'electron';
-import type { BrowserWindow, DownloadItem, Event as ElectronEvent, Rectangle, Session, WebContents, WebPreferences } from 'electron';
+import type { BrowserWindow, DownloadItem, Event as ElectronEvent, Rectangle, Session, WebContents, WebFrameMain, WebPreferences } from 'electron';
 import { createHash, randomUUID } from 'node:crypto';
 import { allowsNavigation, APPS, displayAddress } from './sites.js';
 import type { SitePolicy, SiteRegistry } from './sites.js';
 import { describeSitePage, WORKTIME_GUIDANCE } from './site-flow.js';
 import { CITY_SWAP_SCRIPT, isOaFormFrame } from './oa-enhance.js';
-import { identifyMealForm } from './meal.js';
-import { readForm } from './reimbursement/oa-form.js';
+import { defaultMealUndertaker, identifyMealForm } from './meal.js';
+import { identifyForm, readForm } from './reimbursement/oa-form.js';
 import { AssistantView } from './assistant-view.js';
 import { clampRect } from '../shared/layout.js';
 import type { BoundsRect } from '../shared/layout.js';
@@ -64,8 +64,10 @@ export class Pages {
   }
 
   setUi(ui: WorkbenchUi) {
+    const enableMealDefault = ui.mealUndertakerIsApplicant && !this.ui.mealUndertakerIsApplicant;
     this.ui = ui;
     this.#emit();
+    if (enableMealDefault && this.#active !== null) this.recheckAssistant(this.#active);
   }
 
   currentAssistant(target?: AssistantTarget, tool?: PageAssistant['tool']): AssistantForm | undefined {
@@ -286,13 +288,40 @@ export class Pages {
     if (match) {
       const documentKey = this.#documentKey(page, match.target, match.tool, match.form);
       const previous = page.assistant;
-      if (previous?.frame === match.target.frame && sameForm(previous.identity, match.form) &&
-          previous.context.tool === match.tool && previous.context.documentKey === documentKey) return;
+      const same = previous?.frame === match.target.frame && sameForm(previous.identity, match.form) &&
+        previous.context.tool === match.tool && previous.context.documentKey === documentKey;
       const { instance, account, accountKey, document, documentId } = match.form;
-      page.assistant = { ...match.target, identity: { instance, account, accountKey, document, documentId }, context: {
+      const next = same ? previous : { ...match.target, identity: { instance, account, accountKey, document, documentId }, context: {
         tool: match.tool, pageId: page.id, documentKey, revision: randomUUID(),
       } };
+      if (!same) page.assistant = next;
+      if (match.tool === 'meal' && this.#active === page.id && this.ui.mealUndertakerIsApplicant) {
+        const selection = this.#selection;
+        const pending = await defaultMealUndertaker({ ...next, selection });
+        if (this.#disposed || page.generation !== generation || page.assistant !== next || !this.#pages.has(page.id)) return;
+        if (pending && attempt < 40 && this.#selection === selection && this.ui.mealUndertakerIsApplicant) {
+          this.#scheduleAssistantProbe(page, attempt + 1);
+        }
+      }
+      if (same) return;
     } else if (page.assistant) {
+      // No writable reimbursement form was found, but the page was bound to
+      // one. The same form may just be temporarily read-only (a calculation or
+      // a save in flight). Confirm the identity of the frame that was bound
+      // before keeping it; the large preview then stays open with its error and
+      // retry entry while confirm stays unavailable. A replaced table, another
+      // account or document, a reload or a lost frame is not the same form and
+      // closes it as before.
+      const bound = page.assistant;
+      const selection = this.#selection;
+      // The check runs against the identity the page was bound to, in the frame
+      // it was bound to, so it only ever confirms "still the same form".
+      const retained = bound.context.tool === 'reimbursement' &&
+        this.#formTargets(page).some(({ frame }) => frame === bound.frame) &&
+        await identifyForm({ pageId: bound.pageId, generation: bound.generation, selection, frame: bound.frame, identity: bound.identity }) !== null;
+      if (this.#disposed || page.generation !== generation || !this.#pages.has(page.id) ||
+          this.#selection !== selection || page.assistant !== bound) return;
+      if (retained) return;
       page.assistant = null;
     } else {
       if (targets.length && !matches.length && attempt < 40) this.#scheduleAssistantProbe(page, attempt + 1);
@@ -412,8 +441,18 @@ export class Pages {
       };
     });
 
+    // CAP4 opens its attachment dialog in a sibling iframe. Bind the
+    // assistant to navigation of the form and its ancestors.
+    const affectsAssistant = (url: string, isMainFrame: boolean, frame: WebFrameMain | null | undefined) => {
+      if (isMainFrame || isOaFormFrame(siteId, url)) return true;
+      let ancestor: WebFrameMain | null | undefined = page.assistant?.frame;
+      for (; frame && ancestor && !ancestor.detached; ancestor = ancestor.parent) {
+        if (ancestor === frame) return true;
+      }
+      return false;
+    };
     contents.on('did-start-navigation', (event) => {
-      this.#invalidateAssistant(page);
+      if (affectsAssistant(event.url, event.isMainFrame, event.frame)) this.#invalidateAssistant(page);
       if (event.isMainFrame && allowsNavigation(site, event.url, true)) {
         page.requestedUrl = event.url;
         page.error = '';
@@ -427,8 +466,8 @@ export class Pages {
     contents.on('did-start-loading', publish);
     contents.on('did-stop-loading', () => { publish(); this.#scheduleAssistantProbe(page); });
     contents.on('did-navigate', publish);
-    contents.on('did-navigate-in-page', () => {
-      this.#invalidateAssistant(page);
+    contents.on('did-navigate-in-page', (_event, url, isMainFrame, processId, routingId) => {
+      if (affectsAssistant(url, isMainFrame, webFrameMain.fromId(processId, routingId))) this.#invalidateAssistant(page);
       publish();
       this.#scheduleAssistantProbe(page);
     });

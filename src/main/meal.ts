@@ -18,7 +18,7 @@ const row = z.object({
 });
 const snapshot = identity.extend({ total: z.string().max(128), rows: z.array(row).max(1000) });
 type MealFormState = z.infer<typeof snapshot>;
-const people = z.object({ roster: mealRoster, peopleInForm: mealRoster });
+const people = z.object({ roster: mealRoster, peopleInForm: mealRoster, undertakerNotice: z.string().max(100).optional() });
 const writeReply = z.union([
   z.object({ snapshot, index: z.number().int().nonnegative().optional() }), z.object({ error: z.string().max(400) }),
 ]);
@@ -30,6 +30,10 @@ async function inMealForm(target: FormTarget, operation: object): Promise<unknow
 
 export async function identifyMealForm(target: FormTarget) {
   return identity.safeParse(await inMealForm(target, { type: 'identify' })).data ?? null;
+}
+
+export async function defaultMealUndertaker(target: AssistantForm) {
+  return await inMealForm(target, { type: 'defaultUndertaker' }) === 'pending';
 }
 
 async function read(target: AssistantForm) {
@@ -50,6 +54,7 @@ interface Prepared {
   before: MealFormState;
   tasks: MealTask[];
   view: MealPreview;
+  firstDay: MealResult['firstDay'];
 }
 
 export class Meal {
@@ -76,8 +81,12 @@ export class Meal {
         case 'savePeople':
           if (!await inMealForm(target, command)) throw new Error('未能保存人员名册');
           return {};
-        case 'preview':
-          return { preview: await this.#plan(target, command.input) };
+        case 'preview': {
+          this.#preview = undefined;
+          const prepared = await this.#plan(target, command.input);
+          this.#preview = prepared;
+          return { preview: prepared.view };
+        }
         case 'fill':
           return { result: await this.#fill(target, command.input, command.token) };
       }
@@ -93,8 +102,7 @@ export class Meal {
     if (!current || !sameTarget(current, target)) throw new Error('目标 OA 表单已变化，请重新预览');
   }
 
-  async #plan(target: AssistantForm, input: MealInput) {
-    this.#preview = undefined;
+  async #plan(target: AssistantForm, input: MealInput): Promise<Prepared> {
     const { documentKey } = target.context;
     const before = await read(target);
     this.#checkTarget(target);
@@ -116,14 +124,17 @@ export class Meal {
         view.blocked = '上次写入的行待核对，请在原单修正或清空该行后重新预览';
       }
     }
-    this.#preview = { target, input, before, tasks, view };
-    return view;
+    const planned = plan.tasks.filter(({ date }) => date === input.start).length;
+    const pending = tasks.filter(({ date }) => date === input.start).length;
+    return { target, input, before, tasks, view, firstDay: { date: input.start, planned, matched: planned - pending, written: 0 } };
   }
 
-  async #fill(target: AssistantForm, input: MealInput, token: string) {
-    const prepared = this.#preview;
+  async #fill(target: AssistantForm, input: MealInput, token?: string) {
+    let prepared = this.#preview;
     this.#preview = undefined;
-    if (!prepared || prepared.view.token !== token || !sameTarget(prepared.target, target) ||
+    if (token === undefined) {
+      prepared = await this.#plan(target, input);
+    } else if (!prepared || prepared.view.token !== token || !sameTarget(prepared.target, target) ||
         JSON.stringify(prepared.input) !== JSON.stringify(input)) {
       throw new Error('目标 OA 表单或填写参数已变化，请重新预览');
     }
@@ -131,6 +142,7 @@ export class Meal {
     const { documentKey } = target.context;
     const result: MealResult = {
       read: [], pending: prepared.tasks.map(description), matched: prepared.view.matched, total: '', message: '', clearApplied: false,
+      firstDay: { ...prepared.firstDay },
     };
     try {
       let expected = await read(target);
@@ -148,6 +160,7 @@ export class Meal {
         expected = await this.#write(target, { type: 'write', before: expected, task });
         this.#interrupted.delete(documentKey);
         result.read.push(description(task));
+        if (task.date === result.firstDay.date) result.firstDay.written += 1;
         result.pending.shift();
         result.total = expected.total;
       }

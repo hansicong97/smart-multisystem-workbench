@@ -83,7 +83,7 @@ async function readTable(path: string, headers: readonly string[]) {
   const [header, ...rows] = parseCsv(text);
   if (header?.length !== headers.length || header.some((field, index) => field !== headers[index]) ||
       rows.some((row) => row.length !== headers.length)) {
-    throw new ReimbursementError(basename(path) + ' 的表头或列数与 SM-ISA v2 不符');
+    throw new ReimbursementError(basename(path) + ' 的表头或列数与清单格式 v2 不符');
   }
   return rows;
 }
@@ -102,7 +102,7 @@ export interface V2Batch {
 }
 
 export async function readV2(path: string): Promise<V2Batch> {
-  if (basename(path) !== READY_CSV) throw new ReimbursementError('请选择 SM-ISA 的 ' + READY_CSV);
+  if (basename(path) !== READY_CSV) throw new ReimbursementError('请选择 ' + READY_CSV);
   const [ready, manifest] = await Promise.all([
     readTable(path, READY_HEADERS), readTable(join(dirname(path), ATTACHMENT_CSV), ATTACHMENT_HEADERS),
   ]);

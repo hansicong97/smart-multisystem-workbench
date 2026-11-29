@@ -12,15 +12,16 @@ import { workbenchCommand } from '../../dist/shared/workbench.js';
 const solid = { reducedTransparency: false, increasedContrast: false, forcedColors: false };
 
 test('偏好默认值统一，无效键逐项回落，旧风格键被忽略', () => {
-  assert.deepEqual(defaultPreferences(), { appearance: 'system', fontSize: 'standard', sidebarCollapsed: false });
+  assert.deepEqual(defaultPreferences(), { appearance: 'system', fontSize: 'standard', sidebarCollapsed: false, mealUndertakerIsApplicant: true });
   assert.deepEqual(parsePreferences(null), defaultPreferences());
   assert.deepEqual(parsePreferences('x'), defaultPreferences());
   assert.deepEqual(
     parsePreferences({ platformStyle: 'macos', appearance: 'dark', fontSize: 'huge' }),
-    { appearance: 'dark', fontSize: 'standard', sidebarCollapsed: false },
+    { appearance: 'dark', fontSize: 'standard', sidebarCollapsed: false, mealUndertakerIsApplicant: true },
   );
   assert.equal(parsePreferences({ sidebarCollapsed: 'yes' }).sidebarCollapsed, false);
   assert.equal(parsePreferences({ sidebarCollapsed: true }).sidebarCollapsed, true);
+  assert.equal(parsePreferences({ mealUndertakerIsApplicant: 'false' }).mealUndertakerIsApplicant, true);
   assert.deepEqual(FONT_SCALES, { small: 0.92, standard: 1, large: 1.15 });
 });
 
@@ -31,6 +32,8 @@ test('偏好补丁严格校验，新命令经统一 zod 通道', () => {
   assert.equal(preferencesPatch.safeParse({ platformStyle: 'macos' }).success, false);
   assert.equal(preferencesPatch.safeParse({ sidebarCollapsed: true }).success, true);
   assert.equal(preferencesPatch.safeParse({ sidebarCollapsed: 1 }).success, false);
+  assert.equal(preferencesPatch.safeParse({ mealUndertakerIsApplicant: false }).success, true);
+  assert.equal(preferencesPatch.safeParse({ mealUndertakerIsApplicant: 0 }).success, false);
   assert.equal(workbenchCommand.safeParse({ type: 'setPreference', patch: { fontSize: 'large' } }).success, true);
   assert.equal(workbenchCommand.safeParse({ type: 'setPreference', patch: { sidebarCollapsed: true } }).success, true);
   assert.equal(workbenchCommand.safeParse({ type: 'setPreference', patch: { platformStyle: 'windows' } }).success, false);
@@ -48,10 +51,10 @@ test('偏好存储原子写往返，损坏文件回落默认，容忍 BOM，旧�
     const store = new PreferencesStore(dir);
     assert.deepEqual(store.value, defaultPreferences());
     store.update({ appearance: 'dark', fontSize: 'large' });
-    store.update({ sidebarCollapsed: true });
+    store.update({ sidebarCollapsed: true, mealUndertakerIsApplicant: false });
     await store.flush();
     const reloaded = new PreferencesStore(dir);
-    assert.deepEqual(reloaded.value, { appearance: 'dark', fontSize: 'large', sidebarCollapsed: true });
+    assert.deepEqual(reloaded.value, { appearance: 'dark', fontSize: 'large', sidebarCollapsed: true, mealUndertakerIsApplicant: false });
     assert.deepEqual(JSON.parse(await readFile(join(dir, 'preferences.json'), 'utf8')), reloaded.value);
 
     await writeFile(join(dir, 'preferences.json'), '{');
@@ -62,7 +65,9 @@ test('偏好存储原子写往返，损坏文件回落默认，容忍 BOM，旧�
 
     // 双风格时代留下的 platformStyle 键被忽略，其余偏好照常恢复。
     await writeFile(join(dir, 'preferences.json'), JSON.stringify({ platformStyle: 'macos', appearance: 'light', fontSize: 'small', sidebarCollapsed: true }));
-    assert.deepEqual(new PreferencesStore(dir).value, { appearance: 'light', fontSize: 'small', sidebarCollapsed: true });
+    assert.deepEqual(new PreferencesStore(dir).value, {
+      appearance: 'light', fontSize: 'small', sidebarCollapsed: true, mealUndertakerIsApplicant: true,
+    });
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 4 });
   }

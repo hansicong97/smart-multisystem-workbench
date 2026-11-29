@@ -70,6 +70,11 @@ export interface ExpenseAttachment {
   sourceId: string;
   page: number;
   role: 'original' | 'support';
+  // CSV manifest attachments keep the row order of the attachment manifest, so
+  // the preview lists support attachments in the order the manifest read them
+  // rather than following the (reorderable) expense rows. PDF and ZIP imports
+  // have no manifest and omit it.
+  manifestIndex?: number;
 }
 
 export interface OaFields {
@@ -96,6 +101,30 @@ export interface ReadyExpense extends OaFields {
   attachments: ExpenseAttachment[];
 }
 
+export type FillExpense = Omit<ReadyExpense, 'category'> & { category: ExpenseCategory | '' };
+
+export interface ExpenseSortDate {
+  date: string;
+  source: '乘坐日期' | '消费日期' | '出差结束日期' | '开票日期' | '补贴日期' | '导入顺序';
+}
+
+export interface ReimbursementExpense extends FillExpense {
+  sortDate: ExpenseSortDate;
+}
+
+export const OA_FIELD_LABELS: Record<keyof OaFields, string> = {
+  major: '费用大类', minor: '费用小类', date: '发票日期', invoiceType: '发票类型',
+  amount: '价税合计', tax: '税额', invoiceNumber: '发票号', summary: '摘要',
+};
+
+export interface FillEntry {
+  expenseId: string;
+  status: 'new' | 'update' | 'matched' | 'conflict';
+  rowKey?: string;
+  fields?: Array<keyof OaFields>;
+  reason?: string;
+}
+
 export interface FormPreview {
   token: string;
   pageId: number;
@@ -103,28 +132,40 @@ export interface FormPreview {
   document: string;
   includeTax: boolean;
   total: string;
-  entries: Array<{ expenseId: string; status: 'new' | 'matched' | 'conflict'; reason?: string }>;
+  entries: FillEntry[];
 }
 
 export interface FillResult {
   filled: number;
+  updated: number;
   matched: number;
   remaining: number;
   readRows: number[];
   pendingRows: number[];
   message: string;
+  details: Array<{ expenseId: string; written: string[]; omitted: string[]; reason?: string }>;
+}
+
+export interface AttachmentResult {
+  expenseId: string;
+  sourceId: string;
+  status: 'uploaded' | 'matched' | 'failed';
+  message?: string;
 }
 
 export interface ReimbursementState {
   input: 'files' | 'csv' | null;
+  batchVersion: number;
+  manuallyOrdered: boolean;
   records: InvoiceRecord[];
   sources: PdfSource[];
   issues: ImportIssue[];
-  expenses: ReadyExpense[];
+  expenses: ReimbursementExpense[];
   blockers: string[];
   progress: { label: string; done: number; total: number } | null;
   preview: FormPreview | null;
   result: FillResult | null;
+  attachmentResults: AttachmentResult[];
 }
 
 export const reimbursementCommand = z.discriminatedUnion('type', [
@@ -135,11 +176,16 @@ export const reimbursementCommand = z.discriminatedUnion('type', [
   z.object({ type: z.literal('dismissIssue'), id, excluded: z.boolean() }),
   z.object({ type: z.literal('pageImage'), sourceId: id, page: z.number().int().min(1).max(1000) }),
   z.object({ type: z.literal('savePdf'), sourceId: id }),
+  z.object({ type: z.literal('reorderExpense'), expenseId: id, targetId: id,
+    position: z.enum(['before', 'after']), batchVersion: z.number().int().nonnegative() }),
+  z.object({ type: z.literal('restoreExpenseOrder'), batchVersion: z.number().int().nonnegative() }),
   z.object({ type: z.literal('preview'), includeTax: z.boolean() }),
-  z.object({ type: z.literal('fill'), token: id, includeTax: z.boolean() }),
+  z.object({ type: z.literal('fill'), token: id.optional(), includeTax: z.boolean(), uploadInvoices: z.boolean().optional() }),
+  z.object({ type: z.literal('retryAttachments'), includeTax: z.boolean() }),
 ]);
 
 export type ReimbursementCommand = z.infer<typeof reimbursementCommand>;
+export type ExpenseOrderCommand = Extract<ReimbursementCommand, { type: 'reorderExpense' | 'restoreExpenseOrder' }>;
 export interface ReimbursementReply {
   state?: ReimbursementState;
   image?: { png: string; pages: number };

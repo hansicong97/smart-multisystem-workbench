@@ -49,7 +49,7 @@ const { api, state, error, active, ui, dispatch } = useWorkbench();
 const slot = ref<HTMLElement>();
 const settingsOpen = ref(false);
 const assistantOpen = ref(false);
-const reviewMode = ref<'original' | 'review' | null>(null);
+const reviewMode = ref<'original' | 'review' | 'preview' | null>(null);
 const reimbursement = ref<InstanceType<typeof ReimbursementPanel>>();
 const assistant = computed(() => active.value?.appId === 'oa' && active.value.siteId === 'oa'
   ? active.value.assistant : null);

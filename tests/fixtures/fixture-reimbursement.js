@@ -48,13 +48,42 @@ document.querySelector('#reimbursement-add-clone')?.addEventListener('click', ()
 });
 window.CurrentUserId = 'fixture-oa-user';
 if (document.body.dataset.cap4 === 'true') {
+  let attachmentSequence = 0;
+  function setupAttachment(row) {
+    const area = row.querySelector('.affix_16').parentElement;
+    const reference = String(++attachmentSequence);
+    area.id = 'attachmentArea' + reference;
+    row.querySelector('input[name=id]').value = reference;
+    return reference;
+  }
+  setupAttachment(tbody.rows[0]);
+  table.addEventListener('click', (event) => {
+    if (!event.target.matches('.affix_16')) return;
+    const topDocument = window.top.document;
+    if (topDocument.querySelector('iframe[src*="/seeyon/fileUpload.do"]')) return;
+    const area = event.target.parentElement;
+    const modal = topDocument.createElement('iframe');
+    modal.title = '上传本地文件';
+    const params = new URLSearchParams({ attachmentTrId: area.id.replace('attachmentArea', ''), embedInput: 'field0273' });
+    modal.src = '/seeyon/fileUpload.do?' + params;
+    window.top.fixtureCompleteReimbursementUpload = (name, fingerprint) => {
+      const link = document.createElement('a');
+      link.title = name;
+      link.textContent = name;
+      link.dataset.fileId = fingerprint;
+      area.append(link);
+      modal.remove();
+    };
+    window.top.fixtureCancelReimbursementUpload = () => modal.remove();
+    topDocument.body.append(modal);
+  });
   window.Set = function LegacySet() {};
   window.$ = { parseJSON: JSON.parse };
   window.calculating = false;
   window.addEmpty = ({ data }) => setTimeout(() => {
     const row = template.content.firstElementChild.cloneNode(true);
     const attachment = row.querySelector('input[id$=_editAtt]').closest('[fieldval]');
-    attachment.setAttribute('fieldval', JSON.stringify({ inputType: 'attachment', value: '3000000000000000001' }));
+    attachment.setAttribute('fieldval', JSON.stringify({ inputType: 'attachment', value: setupAttachment(row) }));
     data.currentNode.after(row);
   }, 80);
   window.formPreSubmitData = (callback) => setTimeout(callback, 80);

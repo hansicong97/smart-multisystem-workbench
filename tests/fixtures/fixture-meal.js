@@ -5,7 +5,7 @@
 // recalculation. The first detail row ships writable selectPeople cells (so a
 // person can be "picked" for proxy fill); added rows ship readonly name spans
 // to exercise the enhancement's buildNameCell path.
-window.CurrentUserId = '277469390601667094';
+window.CurrentUserId = '277469390601667095';
 
 const AMOUNT = { night: 15, meal: 25 };
 const table = document.querySelector('#formson_200');
@@ -28,6 +28,14 @@ function clearYellow(el) {
 }
 
 window.calc = function calc(el) {
+  if (el?.id === 'field0073_txt') {
+    const model = JSON.parse(el.parentElement.getAttribute('fieldval'));
+    if (document.querySelector('#field0073').value === model.value && model.value === 'Member|-277469390601667094') {
+      document.querySelector('#meal-unit-a').textContent = '一级部门';
+      document.querySelector('#meal-unit-b').textContent = '二级部门';
+      document.querySelector('#meal-unit-c').textContent = '三级部门';
+    }
+  }
   const tr = el && el.closest && el.closest('tr.data-row');
   if (tr) { recalcRow(tr); recalcTotal(); }
 };

@@ -193,7 +193,12 @@ export interface MealFillDiff {
 export function buildMealPlan(cfg: MealPlanConfig): MealPlan {
   function pad(n: number) { return (n < 10 ? '0' : '') + n; }
   function ymd(d: Date) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
-  function parseYmd(s: string) { var p = String(s).trim().split('-'); return new Date(+p[0], +p[1] - 1, +p[2]); }
+  function parseYmd(s: string) {
+    var value = String(s).trim();
+    var p = value.split('-');
+    var date = new Date(+p[0], +p[1] - 1, +p[2]);
+    return ymd(date) === value ? date : new Date(NaN);
+  }
   function addDays(d: Date, n: number) { var x = new Date(d.getTime()); x.setDate(x.getDate() + n); return x; }
   function expandSpec(text: string) {
     var out: string[] = []; var seen: Record<string, number> = {};
@@ -325,23 +330,34 @@ const MEAL_FORM = String.raw`async function (operation) {
   }
   function memberVal(v) {
     var s = String(v == null ? '' : v).trim();
-    var m = /^Member\|(\d+)$/.exec(s);
-    if (m) return m[1];
-    return /^\d{5,}$/.test(s) ? s : null;
+    return /^(?:Member\|)?(-?\d{1,24})$/.exec(s)?.[1] || null;
+  }
+  function memberField(element, fieldId) {
+    var wrapper = element?.closest('[fieldval]');
+    if (!wrapper) return null;
+    try {
+      var data = jq().parseJSON(wrapper.getAttribute('fieldval'));
+      return data?.name === fieldId && data.inputType === 'member' ? { wrapper: wrapper, data: data } : null;
+    } catch (e) { return null; }
   }
   function readApplicant() {
-    var name = '';
     var sp = DOC.getElementById('field0003');
-    if (sp) name = (sp.innerText || sp.textContent || '').trim();
-    var id = null;
+    var name = (sp?.innerText || sp?.textContent || '').trim();
+    var value = memberField(sp, 'field0003')?.data.value;
+    var id = typeof value === 'string' ? memberVal(value) : null;
+    return (id && name) ? { id: id, name: name, org: 'A编', src: '申请人' } : null;
+  }
+  function currentAccount() {
     var wins = [WIN];
     try { if (WIN.parent && WIN.parent !== WIN) wins.push(WIN.parent); } catch (e) {}
     try { if (WIN.top && WIN.top !== WIN) wins.push(WIN.top); } catch (e) {}
     for (var i = 0; i < wins.length; i++) {
-      if (id) break;
-      try { var u = wins[i].CurrentUserId; if (u) { u = String(u).replace(/\D/g, ''); if (u) id = u; } } catch (e) {}
+      try {
+        var id = wins[i].CurrentUserId;
+        if (typeof id === 'string' && /^-?\d{1,24}$/.test(id)) return id;
+      } catch (e) {}
     }
-    return (id && name) ? { id: id, name: name, org: 'A编', src: '申请人' } : null;
+    return '';
   }
   function readUndertaker() {
     var h = DOC.getElementById('field0073');
@@ -478,7 +494,8 @@ const MEAL_FORM = String.raw`async function (operation) {
   function identity(h) {
     if (!h || !h.table.isConnected) return null;
     var self = readApplicant();
-    if (!self) return null;
+    var accountKey = currentAccount();
+    if (!self || !accountKey) return null;
     var docId = DOC.querySelector('[data-meal-document]')?.getAttribute('data-meal-document') || '';
     if (!docId) {
       var number = Array.from(DOC.querySelectorAll('td')).find(function (cell) {
@@ -497,8 +514,12 @@ const MEAL_FORM = String.raw`async function (operation) {
     }
     var instances = WIN.__smswMealForms;
     if (!instances) instances = WIN.__smswMealForms = new WeakMap();
-    if (!instances.has(h.table)) instances.set(h.table, Date.now().toString(36) + '-' + Math.random().toString(36).slice(2));
-    return { instance: instances.get(h.table), account: self.name, accountKey: self.id, document: docId || '误餐补贴单', documentId: docId };
+    var entry = instances.get(h.table);
+    if (entry?.applicantId !== self.id) {
+      entry = { applicantId: self.id, instance: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) };
+      instances.set(h.table, entry);
+    }
+    return { instance: entry.instance, account: self.name, accountKey: accountKey, document: docId || '误餐补贴单', documentId: docId };
   }
   function snapshot(h) {
     var id = identity(h);
@@ -522,7 +543,7 @@ const MEAL_FORM = String.raw`async function (operation) {
     function roster(input) {
       var people = [{ id: self.id, name: self.name, org: 'A编', lastUsed: Date.now(), isSelf: true }];
       input.forEach(function (person) {
-        if (people.length >= 21 || !person || !/^\d{1,24}$/.test(person.id) ||
+        if (people.length >= 21 || !person || !/^-?\d{1,24}$/.test(person.id) ||
             typeof person.name !== 'string' || !person.name.trim() || people.some(function (p) { return p.id === String(person.id); })) return;
         people.push({
           id: String(person.id), name: person.name.trim().slice(0, 100), org: person.org === 'B编' ? 'B编' : 'A编',
@@ -531,7 +552,8 @@ const MEAL_FORM = String.raw`async function (operation) {
       });
       return people;
     }
-    return { roster: roster(stored), peopleInForm: roster(fromForm) };
+    var entry = WIN.__smswMealForms.get(h.table);
+    return { roster: roster(stored), peopleInForm: roster(fromForm), undertakerNotice: entry.undertakerNotice };
   }
   function ready(h) {
     return h && jq() && typeof WIN.addEmpty === 'function' && typeof WIN.calc === 'function' &&
@@ -546,9 +568,11 @@ const MEAL_FORM = String.raw`async function (operation) {
   var current = identity(h);
   if (!current || (operation.identity && JSON.stringify(current) !== JSON.stringify(operation.identity))) return null;
   if (operation.type === 'identify') return current;
+  if (operation.type === 'defaultUndertaker') return defaultUndertaker(h, current);
   if (operation.type === 'people') return getPeople(h);
   if (operation.type === 'savePeople') {
-    var others = operation.people.filter(function (person) { return person.id !== current.accountKey; })
+    var applicant = readApplicant();
+    var others = operation.people.filter(function (person) { return person.id !== applicant.id; })
       .sort(function (a, b) { return b.lastUsed - a.lastUsed; }).slice(0, 20);
     localStorage.setItem(LS_KEY, JSON.stringify(others));
     return true;
@@ -563,6 +587,79 @@ const MEAL_FORM = String.raw`async function (operation) {
     return snapshot(next);
   }
   function wait(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+
+  async function defaultUndertaker(h, current) {
+    var entry = WIN.__smswMealForms.get(h.table);
+    if (entry.undertakerHandled) return 'done';
+    var hidden = DOC.getElementById('field0073');
+    var display = DOC.getElementById('field0073_txt');
+    var control = memberField(display, 'field0073');
+    if (!hidden || !display || !control?.wrapper.contains(hidden) || hidden.type !== 'hidden' ||
+        hidden.disabled || display.disabled || !control.wrapper.classList.contains('edit_class') ||
+        display.getAttribute('comptype') !== 'selectPeople' || display.getAttribute('_inited') !== '1') return 'pending';
+    var self = readApplicant();
+    if (!self || WIN.calculating) return 'pending';
+    entry.undertakerHandled = true;
+    if (hidden.value.trim() || display.value.trim() || String(control.data.value ?? '').trim()) return 'done';
+
+    // The CAP4 member control carries the visible name, the hidden typed
+    // selection and the master form's field value. Let CAP4 recompute linked
+    // fields using the same calculation entry point as the native control.
+    var applicantUnits = unitValues('申请');
+    var value = 'Member|' + self.id;
+    hidden.value = value;
+    display.value = self.name;
+    control.wrapper.setAttribute('fieldval', JSON.stringify({ ...control.data, value: value }));
+    function updateNotice(message) {
+      entry.undertakerNotice = message;
+      return 'done';
+    }
+    try {
+      jq()(display).trigger('change');
+      if (typeof WIN.formPreSubmitData === 'function') {
+        var synced = await new Promise(function (resolve) {
+          var timeout = setTimeout(function () { resolve(false); }, 5000);
+          WIN.formPreSubmitData(function () { clearTimeout(timeout); resolve(true); });
+        });
+        if (!synced || !stillCurrent()) return updateNotice('承担人联动尚未完成，请在原单核对');
+      }
+      var target = DOC.getElementById('field0073_txt');
+      if (!sameMember()) return updateNotice('承担人回读不一致，请在原单核对');
+      WIN.calc(target);
+    } catch (e) {
+      return updateNotice('承担人联动尚未完成，请在原单核对');
+    }
+
+    function stillCurrent() {
+      var next = findTable();
+      return next?.table === h.table && JSON.stringify(identity(next)) === JSON.stringify(current);
+    }
+    function sameMember() {
+      var read = readUndertaker();
+      var model = memberField(DOC.getElementById('field0073_txt'), 'field0073')?.data.value;
+      return read?.id === self.id && read.name === self.name && typeof model === 'string' && memberVal(model) === self.id;
+    }
+    function unitValues(prefix) {
+      var values = {};
+      DOC.querySelectorAll('td').forEach(function (label) {
+        var match = /^(申请|承担)([ABC])级单位[:：]?$/.exec((label.textContent || '').trim());
+        if (match?.[1] !== prefix || !label.nextElementSibling) return;
+        var cell = label.nextElementSibling;
+        var unit = (cell.querySelector('input:not([type=hidden])')?.value || cell.textContent || '').trim();
+        if (unit) values[match[2]] = unit;
+      });
+      return values;
+    }
+    for (var retry = 0; retry < 40; retry++) {
+      if (!stillCurrent()) return updateNotice('承担人联动尚未完成，请在原单核对');
+      if (!WIN.calculating && sameMember()) {
+        var undertakerUnits = unitValues('承担');
+        if (Object.entries(applicantUnits).every(function (pair) { return undertakerUnits[pair[0]] === pair[1]; })) return 'done';
+      }
+      await wait(50);
+    }
+    return updateNotice(sameMember() ? '承担人已带入，请核对原单的承担单位' : '承担人回读不一致，请在原单核对');
+  }
 
   if (operation.type === 'clear') {
     var first = getRows(h.table, h)[0];

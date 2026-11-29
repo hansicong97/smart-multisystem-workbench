@@ -2,7 +2,7 @@ import {
   CATEGORY_MINORS, EXPENSE_CATEGORIES, INVOICE_TYPES,
 } from '../../shared/reimbursement.js';
 import type {
-  ExpenseAttachment, InvoiceFields, InvoiceRecord, OaFields, ReadyExpense,
+  ExpenseSortDate, FillExpense, InvoiceFields, InvoiceRecord, OaFields, ReadyExpense, ReimbursementExpense,
 } from '../../shared/reimbursement.js';
 
 export class ReimbursementError extends Error {}
@@ -64,9 +64,9 @@ export function rowProblems(row: ReadyExpense): string[] {
   return errors;
 }
 
-export function expenseFromRecord(record: InvoiceRecord): ReadyExpense | null {
+function expenseCandidate(record: InvoiceRecord): FillExpense | null {
   const fields = record.fields;
-  if (fields.kind !== 'expense' || !fields.category) return null;
+  if (fields.kind !== 'expense') return null;
   const [actualDateSource, date] = dateFor(fields);
   return {
     id: record.id, category: fields.category, major: EXPENSE_MAJOR, minor: fields.minor,
@@ -78,6 +78,109 @@ export function expenseFromRecord(record: InvoiceRecord): ReadyExpense | null {
   };
 }
 
+export function expenseFromRecord(record: InvoiceRecord): ReadyExpense | null {
+  const expense = expenseCandidate(record);
+  return expense?.category ? { ...expense, category: expense.category } : null;
+}
+
+function expenseSortDate(expense: FillExpense): ExpenseSortDate {
+  const subsidy = expense.category === '差旅补贴';
+  const consumption = subsidy ? expense.travelEnd : expense.travelStart;
+  if (validDate(consumption)) {
+    const taxi = expense.category === '出租车电子票' || expense.category === '出租车实体票';
+    return { date: consumption, source: subsidy ? '出差结束日期' : taxi ? '消费日期' : '乘坐日期' };
+  }
+  if (validDate(expense.invoiceDate)) {
+    return { date: expense.invoiceDate, source: subsidy ? '补贴日期' : '开票日期' };
+  }
+  return { date: '', source: '导入顺序' };
+}
+
+const dateGroup: Record<ExpenseSortDate['source'], number> = {
+  乘坐日期: 0, 消费日期: 0, 出差结束日期: 0, 开票日期: 1, 补贴日期: 1, 导入顺序: 2,
+};
+
+export function sortExpenses(expenses: readonly FillExpense[]): ReimbursementExpense[] {
+  const categoryOrder = (category: FillExpense['category']) =>
+    category ? EXPENSE_CATEGORIES.indexOf(category) : EXPENSE_CATEGORIES.length;
+  // Stable sorting keeps the import order within each equal date group.
+  return expenses.map((expense) => ({ ...expense, sortDate: expenseSortDate(expense) })).sort((a, b) =>
+    categoryOrder(a.category) - categoryOrder(b.category) ||
+    dateGroup[a.sortDate.source] - dateGroup[b.sortDate.source] ||
+    a.sortDate.date.localeCompare(b.sortDate.date));
+}
+
+export function moveExpense<T extends FillExpense>(
+  expenses: readonly T[], expenseId: string, targetId: string, position: 'before' | 'after',
+): { category: FillExpense['category']; expenses: T[] } | null {
+  const from = expenses.findIndex(({ id }) => id === expenseId);
+  const target = expenses.find(({ id }) => id === targetId);
+  const expense = expenses[from];
+  if (!expense || !target) throw new ReimbursementError('费用行已变化，请重新选择');
+  if (expense.category !== target.category) throw new ReimbursementError('请在同一票据分类内调整顺序');
+  if (expenseId === targetId) return null;
+
+  const reordered = expenses.filter(({ id }) => id !== expenseId);
+  const anchor = reordered.findIndex(({ id }) => id === targetId);
+  const destination = position === 'before' ? anchor : anchor + 1;
+  if (destination === from) return null;
+  reordered.splice(destination, 0, expense);
+  return { category: expense.category, expenses: reordered };
+}
+
+export function applyExpenseOrder<T extends FillExpense>(
+  defaultOrder: readonly T[], manualOrder: ReadonlyMap<FillExpense['category'], readonly string[]>,
+): T[] {
+  const groups = new Map<FillExpense['category'], T[]>();
+  for (const expense of defaultOrder) {
+    const group = groups.get(expense.category);
+    if (group) group.push(expense);
+    else groups.set(expense.category, [expense]);
+  }
+  return [...groups].flatMap(([category, group]) => {
+    const ids = manualOrder.get(category);
+    if (!ids?.length) return group;
+    const remaining = new Map(group.map((expense) => [expense.id, expense]));
+    const ordered: T[] = [];
+    for (const id of ids) {
+      const expense = remaining.get(id);
+      if (expense) ordered.push(expense);
+      remaining.delete(id);
+    }
+    return [...ordered, ...remaining.values()];
+  });
+}
+
+export function buildFillExpenses(records: readonly InvoiceRecord[]): ReimbursementExpense[] {
+  const expenses: FillExpense[] = [];
+  for (const record of records) {
+    if (record.status === 'excluded') continue;
+    const expense = expenseCandidate(record);
+    if (!expense) continue;
+    if (!expense.category) expense.major = '';
+    if (!expense.category || !CATEGORY_MINORS[expense.category].some((minor) => minor === expense.minor)) expense.minor = '';
+    if (!validDate(expense.date)) expense.date = '';
+    const amount = cents(expense.amount);
+    if (amount === null) expense.amount = '';
+    const tax = cents(expense.tax);
+    if (tax === null || (amount !== null && tax > amount) ||
+        (record.status !== 'reviewed' && record.warnings.some((warning) => warning.includes('税额之和与价税合计不一致')))) expense.tax = '';
+    if (!/^\d{8,24}$/u.test(expense.invoiceNumber) || expense.category === '差旅补贴') expense.invoiceNumber = '';
+    if (!expense.summary.trim() || expense.summary.length > 500) expense.summary = '';
+    const useful = expense.minor || expense.invoiceType || expense.date || expense.amount || expense.invoiceNumber || expense.summary;
+    if (useful) expenses.push(expense);
+  }
+  const byId = new Map(expenses.map((expense) => [expense.id, expense]));
+  for (const record of records) {
+    if (record.status !== 'reviewed' || record.fields.kind !== 'support') continue;
+    const expense = byId.get(record.fields.linkedExpense);
+    if (expense && !expense.attachments.some((item) => item.sourceId === record.sourceId)) {
+      expense.attachments.push({ sourceId: record.sourceId, page: record.page, role: 'support' });
+    }
+  }
+  return sortExpenses(expenses);
+}
+
 export function reviewProblems(record: InvoiceRecord, records: readonly InvoiceRecord[]): string[] {
   if (record.fields.kind === 'support') {
     const target = records.find((row) => row.id === record.fields.linkedExpense);
@@ -86,29 +189,6 @@ export function reviewProblems(record: InvoiceRecord, records: readonly InvoiceR
   }
   const row = expenseFromRecord(record);
   return row ? rowProblems(row) : ['请选择票据分类'];
-}
-
-export function buildReadyExpenses(records: readonly InvoiceRecord[]) {
-  const active = records.filter(({ status }) => status !== 'excluded');
-  const blockers: string[] = [];
-  const supports = new Map<string, ExpenseAttachment[]>();
-  const expenses: ReadyExpense[] = [];
-  for (const record of active) {
-    if (record.status === 'pending') blockers.push('还有待复核的票据或附件');
-    blockers.push(...reviewProblems(record, active));
-    const expense = expenseFromRecord(record);
-    if (expense) expenses.push(expense);
-    if (record.fields.kind !== 'support' || record.status !== 'reviewed') continue;
-    const attached = supports.get(record.fields.linkedExpense) ?? [];
-    if (!attached.some(({ sourceId }) => sourceId === record.sourceId)) {
-      attached.push({ sourceId: record.sourceId, page: record.page, role: 'support' });
-    }
-    supports.set(record.fields.linkedExpense, attached);
-  }
-  for (const expense of expenses) expense.attachments.push(...(supports.get(expense.id) ?? []));
-  expenses.sort((a, b) => EXPENSE_CATEGORIES.indexOf(a.category) - EXPENSE_CATEGORIES.indexOf(b.category));
-  blockers.push(...batchProblems(expenses));
-  return { expenses, blockers: [...new Set(blockers)] };
 }
 
 export function batchProblems(expenses: readonly ReadyExpense[]): string[] {

@@ -18,7 +18,7 @@
     "pretest": "npm run build:main",
     "test": "node --test tests/unit/*.test.js",
     "pretest:e2e": "npm run build",
-    "test:e2e": "node --test --test-concurrency=1 tests/e2e/workbench.test.js tests/e2e/ui.test.js tests/e2e/reimbursement.test.js",
+    "test:e2e": "node --test --test-concurrency=1 tests/e2e/workbench.test.js tests/e2e/ui.test.js tests/e2e/reimbursement.test.js tests/e2e/reimbursement-attachment.test.js",
     "test:package": "node --test tests/e2e/packaged.test.js",
     "prepackage": "npm run build",
     "package": "electron-forge package",

@@ -365,6 +365,10 @@ test('Electron 实窗模拟站验证', { timeout: 110_000 }, async (t) => {
       await waitForAssistantLayout(popup);
       await byName(popup, 'button', '确认填写').click();
     };
+    const direct = async () => {
+      await waitForAssistantLayout(popup);
+      await byName(popup, 'button', '直接填写').click();
+    };
     const reload = async () => {
       await oa.reload();
       await form.locator('#formson_200').waitFor();
@@ -376,11 +380,26 @@ test('Electron 实窗模拟站验证', { timeout: 110_000 }, async (t) => {
       await byName(oa, 'link', '误餐补贴').click();
       await oa.waitForURL(new URL('/oa/meal', oa.url()).href);
       await form.locator('#formson_200').waitFor();
+      await retry(async () => {
+        assert.equal(await form.locator('#field0073').inputValue(), 'Member|-277469390601667094');
+        assert.equal(await form.locator('#field0073_txt').inputValue(), '张三');
+        assert.equal(await form.locator('#meal-unit-a').textContent(), '一级部门');
+        assert.equal(await form.locator('#meal-unit-b').textContent(), '二级部门');
+        assert.equal(await form.locator('#meal-unit-c').textContent(), '三级部门');
+      });
       await form.locator('body').evaluate(() => localStorage.setItem('__smswMealPeople', JSON.stringify([
         { id: '333333333333333333', name: '王五', org: 'B编', lastUsed: 100, checked: true },
       ])));
       await open();
       await popup.getByText('已选 1 人：张三', { exact: true }).waitFor();
+      assert.equal(await byName(popup, 'checkbox', '承担人同申请人').isChecked(), true);
+      await byName(popup, 'checkbox', '承担人同申请人').uncheck();
+      await retry(async () => assert.equal((await shellState(shell)).ui.mealUndertakerIsApplicant, false));
+      await reload();
+      assert.equal(await form.locator('#field0073_txt').inputValue(), '');
+      assert.equal(await byName(popup, 'checkbox', '承担人同申请人').isChecked(), false);
+      await byName(popup, 'checkbox', '承担人同申请人').check();
+      await retry(async () => assert.equal(await form.locator('#field0073_txt').inputValue(), '张三'));
       const now = new Date();
       assert.equal(await popup.getByLabel('开始日期').inputValue(), fmt(new Date(now.getFullYear(), now.getMonth() - 1, 1)));
       assert.equal(await popup.getByLabel('结束日期').inputValue(), fmt(new Date(now.getFullYear(), now.getMonth(), 0)));
@@ -391,23 +410,30 @@ test('Electron 实窗模拟站验证', { timeout: 110_000 }, async (t) => {
       assert.equal(await form.locator('body').evaluate(() => typeof window.workbench), 'undefined');
 
       await setRange('2026-10-08', '2026-10-09');
-      await preview();
-      await confirm();
+      await direct();
       await popup.getByText('已回读 4 行 · 已匹配 0 行 · 待处理 0 行').waitFor();
+      await popup.getByText('开始日期 2026-10-08 · 填入 2 行').waitFor();
       let rows = await readRows();
       assert.deepEqual(rows.map((r) => r.date), ['2026-10-08', '2026-10-08', '2026-10-09', '2026-10-09']);
       assert.deepEqual(rows.map((r) => r.type), ['夜宵补贴', '误正餐补贴', '夜宵补贴', '误正餐补贴']);
       assert.deepEqual(rows.map((r) => r.amount), ['15.00', '25.00', '15.00', '25.00']);
-      assert.ok(rows.every((r) => r.personId === 'Member|277469390601667094' && r.personName === '张三' && r.org === 'A编'));
+      assert.ok(rows.every((r) => r.personId === 'Member|-277469390601667094' && r.personName === '张三' && r.org === 'A编'));
       assert.equal(await total(), '80.00');
       const dateBg = await form.locator('.data-row .date').first().evaluate((input) => input.style.backgroundColor);
       assert.equal(dateBg, 'rgb(255, 255, 255)');
 
       await preview();
       await popup.getByText('已匹配 4 行 · 待填 0 行').waitFor();
-      await confirm();
+      await form.locator('#field0073_txt').evaluate((display) => {
+        display.value = '';
+        document.getElementById('field0073').value = '';
+        const model = JSON.parse(display.parentElement.getAttribute('fieldval'));
+        display.parentElement.setAttribute('fieldval', JSON.stringify({ ...model, value: '' }));
+      });
+      await direct();
       await popup.getByText('没有需要填入的行，明细已匹配').waitFor();
       assert.equal((await readRows()).length, 4);
+      assert.equal(await form.locator('#field0073_txt').inputValue(), '');
 
       await popup.getByText('排除日期与备注', { exact: true }).click();
       await popup.getByLabel('排除日期', { exact: true }).fill('2026-10-09');
@@ -463,6 +489,22 @@ test('Electron 实窗模拟站验证', { timeout: 110_000 }, async (t) => {
       rows = await readRows();
       assert.deepEqual(rows.map((r) => r.personName), ['张三', '张三', '李四', '李四']);
       assert.equal(await total(), '80.00');
+
+      await oa.goto(new URL('/oa/meal?bearer=existing', oa.url()).href);
+      await form.locator('#formson_200').waitFor();
+      await assistantEntry(shell).waitFor();
+      assert.equal(await form.locator('#field0073_txt').inputValue(), '李四');
+      assert.equal(await form.locator('#field0073').inputValue(), 'Member|222222222222222222');
+      await open();
+      await byName(popup, 'button', '仅申请人').click();
+      await setRange('2026-11-22', '2026-11-23');
+      await direct();
+      await popup.getByText('开始日期 2026-11-22 已按筛选条件跳过').waitFor();
+      assert.deepEqual((await readRows()).map(({ date }) => date), ['2026-11-23', '2026-11-23']);
+      await byName(popup, 'checkbox', '跳过周六日').uncheck();
+      await direct();
+      await popup.getByText('开始日期 2026-11-22 · 填入 2 行').waitFor();
+      assert.deepEqual((await readRows()).map(({ date }) => date), ['2026-11-23', '2026-11-23', '2026-11-22', '2026-11-22']);
 
       await oa.goto(new URL('/oa/travel', oa.url()).href);
       await byName(form, 'button', '添加一行').waitFor();
