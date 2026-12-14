@@ -6,4 +6,9 @@ out/
 sites.json
 AGENTS.local.md
 docs/
+!/docs/
+/docs/*
+!/docs/SMSW/
+/docs/SMSW/*
+!/docs/SMSW/FEATURES.md
 demo/

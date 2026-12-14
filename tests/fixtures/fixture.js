@@ -17,3 +17,20 @@ if (sendBack) {
     window.close();
   });
 }
+
+const pdfButton = document.querySelector('#preview-pdf');
+if (pdfButton) {
+  const container = document.querySelector('#pdf-preview');
+  const close = document.querySelector('#close-pdf');
+  pdfButton.addEventListener('click', () => {
+    const frame = document.createElement('iframe');
+    frame.title = '发票预览';
+    frame.src = '/seeyon/fileDownload.do?preview=synthetic';
+    container.replaceChildren(frame);
+    close.hidden = false;
+  });
+  close.addEventListener('click', () => {
+    container.replaceChildren();
+    close.hidden = true;
+  });
+}

@@ -70,6 +70,9 @@ test('电子发票通过 CAP4 行内上传器挂载、回读并跳过已上传�
   await waitFor(async () => (await state())?.result?.filled === 2);
   assert.deepEqual(await readRows(), [{ invoice: railNumber, attachments: [] }, { invoice: taxiNumber, attachments: [] }]);
 
+  const form = oa.frameLocator('#zwIframe');
+  const railSummary = form.locator('[data-field=summary]').first();
+  await railSummary.fill('原 OA 人工补录摘要');
   await oa.evaluate(() => document.querySelector('#zwIframe').contentDocument.querySelector('.affix_16').click());
   const modal = oa.frameLocator('iframe[title="上传本地文件"]');
   await button(modal, '取消').waitFor();
@@ -99,6 +102,7 @@ test('电子发票通过 CAP4 行内上传器挂载、回读并跳过已上传�
     { invoice: taxiNumber, attachments: [['网约车.pdf', hash(files.bundledTaxi)]] },
   ];
   assert.deepEqual(await readRows(), expected);
+  assert.equal(await railSummary.inputValue(), '原 OA 人工补录摘要');
   await fill.click();
   await waitFor(async () => {
     const info = await state();
@@ -106,6 +110,42 @@ test('电子发票通过 CAP4 行内上传器挂载、回读并跳过已上传�
       info.attachmentResults.every(({ status }) => status === 'matched');
   });
   assert.deepEqual(await readRows(), expected);
+
+  const amount = form.locator('[data-field=amount]').first();
+  await amount.fill('321.50');
+  await openAssistant(electron, shell);
+  await button(popup, '预览 OA 填写').click();
+  const preview = popup.getByRole('dialog', { name: '预览 OA 填写' });
+  await button(preview, '确认填写').click();
+  const mismatched = await waitFor(async () => {
+    const info = await state();
+    return !info?.progress && info?.attachmentResults.some(({ status }) => status === 'failed') && info;
+  });
+  assert.deepEqual(mismatched.attachmentResults.map(({ status }) => status), ['failed', 'matched']);
+  assert.match(mismatched.attachmentResults[0].message, /价税合计/u);
+  assert.deepEqual(await readRows(), expected);
+  assert.equal(await railSummary.inputValue(), '原 OA 人工补录摘要');
+
+  await amount.fill('320.50');
+  await openAssistant(electron, shell);
+  await button(popup, '重试未挂载发票').click();
+  await waitFor(async () => {
+    const info = await state();
+    return !info?.progress && info?.attachmentResults.length === 2 &&
+      info.attachmentResults.every(({ status }) => status === 'matched');
+  });
+  assert.deepEqual(await readRows(), expected);
+  const total = form.locator('#reimbursement-total');
+  await total.evaluate((element) => { element.textContent = '1.00'; });
+  const invalidTotal = await shell.evaluate((target) => window.workbench.reimbursement({
+    target, command: { type: 'fill', includeTax: false, uploadInvoices: true },
+  }), target);
+  assert.ifError(invalidTotal.error);
+  assert.match(invalidTotal.state.result.message, /汇总与明细不同/u);
+  assert.equal(invalidTotal.state.attachmentResults.length, 2);
+  assert.ok(invalidTotal.state.attachmentResults.every(({ status, message }) => status === 'failed' && /汇总与明细不同/u.test(message)));
+  assert.deepEqual(await readRows(), expected);
+
   assert.deepEqual(await oa.evaluate(() => {
     const doc = document.querySelector('#zwIframe').contentDocument;
     return ['saves', 'submits'].map((id) => doc.getElementById('reimbursement-' + id).textContent);

@@ -481,8 +481,11 @@ function normalizedAmount(value: string) {
   return cents(value.normalize('NFKC').replace(/[¥,\s]/gu, ''));
 }
 
-export function verifyFormTotal(form: FormState) {
-  if (form.total === null) return;
+export function verifyFormTotal(form: FormState, required = false) {
+  if (form.total === null) {
+    if (required) throw new ReimbursementError('未读到 OA 汇总金额，请在原页核对');
+    return;
+  }
   let subtotal = 0n;
   for (const { fields } of form.rows) {
     if (!fields.amount) continue;
@@ -545,6 +548,12 @@ export function planRows(
     const bound = binding && occupied.find((row) => row.key === binding.key &&
       (binding.instance === options?.instance || (['row:', 'attachment:'].some((prefix) => binding.key.startsWith(prefix)) &&
         Object.entries(binding.fields).some(([field, value]) => value && row.fields[field as keyof OaFields] === value))));
+    if (expense.generated === 'travelSubsidy') {
+      const priorSubsidies = occupied.filter(({ fields }) => fields.minor === '出差补贴');
+      if (priorSubsidies.length > 1 || (priorSubsidies.length === 1 && !matches.length && bound !== priorSubsidies[0])) {
+        return { expenseId, status: 'conflict', reason: 'OA 已有出差补贴，请核对日期和金额后处理' };
+      }
+    }
     if (matches.length > 1 || (matches[0] && bound && matches[0] !== bound)) {
       return { expenseId, status: 'conflict', reason: 'OA 存在多条可能对应的费用，请核对明细' };
     }
@@ -569,6 +578,20 @@ export function planRows(
   return entries.map((entry) => entry.rowKey && (rowClaims.get(entry.rowKey) ?? 0) > 1
     ? { expenseId: entry.expenseId, status: 'conflict', reason: '多份票据可能对应同一条 OA 费用，请核对明细' }
     : entry);
+}
+
+export function invoiceAttachmentRow(form: FormState, expense: FillExpense, entry: FillEntry | undefined, includeTax: boolean):
+  { row: FormRow } | { reason: string } {
+  if (!/^\d{8,24}$/u.test(expense.invoiceNumber)) return { reason: '发票号码待核对' };
+  if (!expense.major || !expense.minor || cents(expense.amount) === null) return { reason: '费用分类或发票金额待核对' };
+  const row = entry?.rowKey && form.rows.find(({ key }) => key === entry.rowKey);
+  if (!row || row.fields.invoiceNumber !== expense.invoiceNumber) {
+    return { reason: entry?.reason ?? '未找到票号唯一且归属明确的 OA 费用行' };
+  }
+  const fields = fieldsToFill(expense, includeTax, form.kind === 'cap4').filter((field) => field !== 'summary');
+  const differences = mismatches(row.fields, expense, fields);
+  if (differences.length) return { reason: '核对 OA 费用行的' + differences.map(([, label]) => label).join('、') };
+  return { row };
 }
 
 export class ExpenseWriteError extends ReimbursementError {

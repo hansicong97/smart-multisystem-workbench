@@ -47,28 +47,39 @@ test('铁路电子客票按票面位置读取票价、车次和乘坐日期', as
   const inconsistentFare = [...railText.slice(0, 4), '票价：¥251.00', '票价：¥209.00'];
   await writeFile(file, pdfWithTextPages([
     [...header,
-      ['G123', 220, 325], ['2026年11月21日 19:05开', 40, 280],
+      ['上海虹桥站', 560, 325], ['G123', 240, 325], ['北京南 站', 40, 325], ['2026年11月21日 19:05开', 40, 280],
       ['票价：', 40, 225], ['其他说明', 40, 165], ['￥', 97, 225], ['251.00', 116, 225]],
     [...header,
       ['AB', 560, 325], ['G456', 220, 325], ['02', 660, 325],
+      ['北京南', 560, 307], ['上海虹桥', 40, 307],
       ['2026年11月22日', 40, 280], ['07:18开', 420, 280],
       ['票价：￥209.00', 40, 225]],
     inconsistentFare,
-    [...header, ['票价：', 40, 225], ['￥688.00', 580, 225]],
+    [...header, 'G123', '出发站：北京南站', ['票价：', 40, 170], ['￥688.00', 580, 170]],
+    [...railText, '出发站：天津站'],
+    [...railText.slice(0, 5), '发站：北京南站站 到站：雄安', '到达时间：2026-11-22 00:15'],
   ]));
   const { sources, issues } = await importPdfSources([file], stage, async () => {}, () => {});
   assert.deepEqual(issues, []);
   const pages = await readPdfPages(sources[0]);
   assert.doesNotMatch(pages[0].text.normalize('NFKC').replace(/\s/gu, ''), /票价:¥251/u);
   assert.match(pages[1].text.replace(/\s/gu, ''), /ABG45602/u);
-  const [reordered, glued, ambiguous, unpaired] = parseInvoiceDocument(pages, sources[0].id);
+  const [reordered, glued, ambiguous, unpaired, disputedRoute, labeled] = parseInvoiceDocument(pages, sources[0].id);
   assert.deepEqual([reordered.fields.amount, reordered.fields.minor, reordered.fields.travelStart], ['251.00', '火车票', '2026-11-21']);
-  assert.match(reordered.fields.summary, /\bG123\b/u);
+  assert.equal(reordered.fields.summary, '北京南站-上海虹桥站');
   assert.deepEqual([glued.fields.amount, glued.fields.minor, glued.fields.travelStart], ['209.00', '火车票', '2026-11-22']);
-  assert.match(glued.fields.summary, /\bG456\b/u);
+  assert.equal(glued.fields.summary, '上海虹桥站-北京南站');
   assert.equal(ambiguous.fields.amount, '');
   assert.match(ambiguous.warnings.join(' '), /存在不同金额/u);
   assert.equal(unpaired.fields.amount, '');
+  for (const record of [unpaired, disputedRoute]) {
+    assert.equal(record.fields.summary, '');
+    assert.match(record.warnings.join(' '), /起讫站.*补录/u);
+  }
+  assert.equal(disputedRoute.fields.amount, '320.50');
+  assert.equal(labeled.fields.summary, '北京南站-雄安站');
+  assert.equal(labeled.fields.travelEnd, '2026-11-22');
+  assert.equal(labeled.rail.departureTime, '09:30');
 });
 
 test('出租车消费日期经 PDF 提取后保留单日，带时分的日期不与下一行数字拼接', async (t) => {

@@ -11,11 +11,14 @@
         <AppIcon name="refresh" />
       </ToolbarButton>
     </ToolbarRoot>
-    <span id="address" class="address" :title="address">{{ address }}</span>
-    <button v-if="active?.address" type="button" class="icon-button" aria-label="复制地址" title="复制地址" @click="copyAddress">
-      <AppIcon name="copy" :size="14" />
-    </button>
-    <span id="notice" role="status" :title="notice">{{ notice }}</span>
+    <div v-if="active" class="address-field">
+      <AppIcon :name="address.startsWith('https://') ? 'lock' : 'doc'" />
+      <span id="address" class="address" :title="address">{{ address }}</span>
+      <button v-if="active?.address" type="button" class="icon-button" aria-label="复制地址" title="复制地址" @click="copyAddress">
+        <AppIcon name="copy" />
+      </button>
+    </div>
+    <span v-if="active" id="notice" role="status" :title="notice">{{ notice }}</span>
     <slot name="assistant" />
   </div>
 </template>

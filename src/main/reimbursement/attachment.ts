@@ -2,7 +2,7 @@ import type { FormTarget } from '../oa-form-target.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import type { FormState } from './oa-form.js';
-import { readForm } from './oa-form.js';
+import { readForm, verifyFormTotal } from './oa-form.js';
 import { ReimbursementError } from './batch.js';
 import { IMPORT_LIMITS, verifiedPdf } from './sources.js';
 import type { StoredPdf } from './sources.js';
@@ -35,9 +35,11 @@ function attachmentInForm(operation: Operation) {
   const wrapper = area.closest('[fieldval]');
   const inputs = wrapper?.querySelectorAll<HTMLInputElement>('input[id][name]');
   const field = inputs?.length === 1 && /^field\d+$/u.test(inputs[0].id) ? inputs[0].id : '';
-  if (!field) return null;
+  if (!wrapper || !field || wrapper.querySelectorAll('[id^="attachmentArea"]').length !== 1) return null;
 
-  const openers = area.querySelectorAll<HTMLElement>('.affix_16[onclick^="insertAttachmentPoi("]');
+  // CAP4 places the button beside the file list in the same field wrapper.
+  const openers = wrapper.querySelectorAll<HTMLElement>('.affix_16[onclick^="insertAttachmentPoi("]');
+  const opener = openers.length === 1 && openers[0].getClientRects().length ? openers[0] : undefined;
   const entries = [...area.querySelectorAll<HTMLElement>('a[href], a[onclick], [data-file-id][title]')].flatMap((link) => {
     const title = (link.getAttribute('title') || link.textContent || '').trim();
     const identifier = link.getAttribute('data-file-id') || link.getAttribute('onclick') || link.getAttribute('href') || '';
@@ -58,10 +60,10 @@ function attachmentInForm(operation: Operation) {
   const file = ready ? uploader.querySelector<HTMLInputElement>('input[type=file]#file1') : null;
   const confirm = ready ? uploader.getElementById('b1') : null;
   const cancel = ready ? uploader.getElementById('b2') : null;
-  const status = { entries, modal: modals.length > 0, ready: !!file && !!confirm, clicked: false };
+  const status = { entries, modal: modals.length > 0, ready: !!file && !!confirm, canOpen: !!opener, clicked: false };
   if (operation.action === 'open' && !modals.length && !entries.some(({ name }) => name === operation.name)) {
-    if (openers.length !== 1 || !openers[0].getClientRects().length) return null;
-    openers[0].click();
+    if (!opener) return null;
+    opener.click();
   } else if (operation.action === 'cancel' && cancel?.textContent?.trim() === '取消' && !file?.files?.length) {
     cancel.click();
   } else if (operation.action === 'upload' && file && view && !file.disabled && !file.files?.length &&
@@ -84,7 +86,7 @@ function attachmentInForm(operation: Operation) {
 
 const stateSchema = z.object({
   entries: z.array(z.object({ name: z.string().max(260), identifier: z.string().max(1200) })).max(200),
-  modal: z.boolean(), ready: z.boolean(), clicked: z.boolean(),
+  modal: z.boolean(), ready: z.boolean(), canOpen: z.boolean(), clicked: z.boolean(),
 });
 type State = z.infer<typeof stateSchema>;
 
@@ -112,6 +114,10 @@ export class ReimbursementAttachments {
           JSON.stringify(matches[0].fields) !== JSON.stringify(row.fields)) {
         throw new ReimbursementError('OA 单据或费用行已变化，请核对原单');
       }
+      if (live.rows.filter(({ fields }) => fields.invoiceNumber === row.fields.invoiceNumber).length !== 1) {
+        throw new ReimbursementError('OA 存在多条同票号费用，请核对明细');
+      }
+      verifyFormTotal(live, true);
     };
     const run = async (action: Operation['action'], encoded?: string) => {
       if (!current()) throw new ReimbursementError('OA 单据已切换，请返回原单核对');
@@ -119,12 +125,13 @@ export class ReimbursementAttachments {
       const result = await target.frame.executeJavaScript('(' + attachmentInForm.toString() + ')(' + JSON.stringify(operation) + ')');
       return stateSchema.safeParse(result).data;
     };
+    const bytes = await verifiedPdf(source);
     await check();
     const before = await run('inspect');
     if (!before) throw new ReimbursementError('未读到当前行的发票文件控件');
     const key = JSON.stringify([snapshot.accountKey, snapshot.documentId || snapshot.instance, row.attachmentRef, source.sha256]);
     const attempt = this.#attempts.get(key);
-    if (attempt?.identifier && before.entries.some(({ identifier }) => identifier === attempt.identifier)) return 'matched';
+    if (attempt?.identifier && before.entries.some(({ identifier, name }) => identifier === attempt.identifier && name === source.name)) return 'matched';
     if (attempt && !attempt.identifier) {
       const identifier = newAttachment(before, attempt.before, source.name);
       if (identifier) {
@@ -137,7 +144,7 @@ export class ReimbursementAttachments {
       throw new ReimbursementError('本行已有同名文件，请核对原件');
     }
     if (before.modal) throw new ReimbursementError('请先关闭 OA 已打开的附件窗口');
-    const bytes = await verifiedPdf(source);
+    if (!before.canOpen) throw new ReimbursementError('未读到当前费用行可用的 OA 上传按钮');
     await check();
     const opened = await run('open');
     if (!opened || opened.modal || opened.entries.some(({ name }) => name === source.name)) {

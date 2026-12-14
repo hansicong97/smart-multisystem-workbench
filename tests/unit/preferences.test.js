@@ -73,8 +73,8 @@ test('偏好存储原子写往返，损坏文件回落默认，容忍 BOM，旧�
   }
 });
 
-test('侧栏两态：手动收起为图标栏，展开宽度统一 192', () => {
-  assert.deepEqual(sidebarLayout(false), { mode: 'expanded', width: 192 });
+test('侧栏两态：手动收起为图标栏，展开宽度统一 174', () => {
+  assert.deepEqual(sidebarLayout(false), { mode: 'expanded', width: 174 });
   assert.deepEqual(sidebarLayout(true), { mode: 'rail', width: 56 });
 });
 
@@ -95,10 +95,10 @@ test('材质解析：Win11 用 Mica，其余宿主与无障碍旗标回退实色
   assert.equal(resolveMaterial('win32', '10.0.26300', { ...solid, reducedTransparency: true }), 'solid');
   assert.equal(resolveMaterial('win32', '10.0.26300', { ...solid, forcedColors: true }), 'solid');
   assert.equal(resolveMaterial('darwin', '25.0.0', solid), 'solid');
-  assert.deepEqual(overlayColors('light', 'solid'), { color: '#f9fafc', symbolColor: '#21262f' });
-  assert.deepEqual(overlayColors('dark', 'solid'), { color: '#1b1e24', symbolColor: '#e6e8ec' });
+  assert.deepEqual(overlayColors('light', 'solid'), { color: '#e9eef8', symbolColor: '#18253d' });
+  assert.deepEqual(overlayColors('dark', 'solid'), { color: '#172133', symbolColor: '#eef3ff' });
   assert.equal(overlayColors('dark', 'mica').color, '#00000000');
-  assert.equal(windowBackground('light', 'solid'), '#f8f9fb');
-  assert.equal(windowBackground('dark', 'solid'), '#121418');
+  assert.equal(windowBackground('light', 'solid'), '#e9eef8');
+  assert.equal(windowBackground('dark', 'solid'), '#172133');
   assert.equal(windowBackground('dark', 'mica'), '#00000000');
 });

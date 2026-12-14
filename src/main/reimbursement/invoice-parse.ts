@@ -1,6 +1,7 @@
 import type { InvoiceFields, InvoiceRecord } from '../../shared/reimbursement.js';
 import { amountText, cents, validDate } from './batch.js';
 import type { PdfPageText } from './pdf.js';
+import { railwayStations, railwayTimes, railwayTrainNumber } from './railway.js';
 
 const compact = (value: string) => value.normalize('NFKC').replace(/\s+/gu, '');
 // Normalized, but line, column and blank boundaries survive so a date is never
@@ -12,6 +13,8 @@ const spaced = (value: string) => value.normalize('NFKC').replace(/[^\S\r\n\t]+/
 const gap = String.raw`[ \t]*`;
 const yearDay = String.raw`(20\d{2})${gap}[年./-]${gap}(\d{1,2})${gap}[月./-]${gap}(\d{1,2})${gap}日?(?!\d)`;
 const consumptionLabel = new RegExp(String.raw`(?:消费日期|乘车日期|用车日期)${gap}[:：]?${gap}${yearDay}`, 'gu');
+const railDepartLabel = new RegExp(String.raw`(?:乘车|出发|开车|发车|离开)(?:日期|时间)${gap}:?${gap}${yearDay}`, 'gu');
+const railDepartDate = new RegExp(yearDay, 'u');
 // A connector right after the date turns the label into a period.
 const rangeConnector = new RegExp(String.raw`^${gap}(?:至|到|[-~～—–])`, 'u');
 
@@ -123,21 +126,32 @@ export function parseInvoicePage(input: string | PdfPageText, sourceId: string, 
         totals.add(fare);
       }
     }
-    const trains = new Set(Array.from(columns.join('\n').normalize('NFKC')
-      .matchAll(/(?<![A-Za-z0-9])(G[^\S\r\n]*\d{1,5})(?![A-Za-z0-9])/gu), (match) => compact(match[1])));
-    if (trains.size === 1) {
-      const train = trains.values().next().value;
+    const train = railwayTrainNumber(lines);
+    const { arrivalDate, departureTime, arrivalTime } = railwayTimes(lines);
+    record.rail = { from: '', to: '', departureTime, arrivalTime };
+    if (train) {
       fields.category = '高铁票';
       fields.minor = '火车票';
-      const travelDates = lines.map(compact)
-        .filter((line) => !line.includes('开票') && /开车|乘车|发车|\d:\d{2}开/u.test(line))
-        .map(dateIn);
-      const explicitDates = Array.from(content.matchAll(/(?:乘车日期|出发日期|开车日期)[:：]?(20\d{2}[年./-]\d{1,2}[月./-]\d{1,2}(?!\d))/gu),
-        (match) => dateIn(match[1]));
+      const spacedLines = lines.map(spaced);
+      const travelDates = spacedLines
+        .filter((line) => !/开票|到达|抵达/u.test(line) && /开车|乘车|发车|\d:\d{2}\s*开/u.test(line))
+        .flatMap((line) => {
+          const date = railDepartDate.exec(line);
+          return date ? [partsDate(date[1], date[2], date[3])] : [];
+        });
+      const explicitDates = spacedLines.flatMap((line) =>
+        Array.from(line.matchAll(railDepartLabel), (date) => partsDate(date[1], date[2], date[3])));
       const dates = [...new Set([...explicitDates, ...travelDates].filter(Boolean))];
       fields.travelStart = dates.length === 1 ? dates[0] : '';
-      fields.travelEnd = fields.travelStart;
-      fields.summary = [fields.travelStart, train, '火车票'].filter(Boolean).join(' ');
+      fields.travelEnd = arrivalDate;
+      const route = railwayStations(lines, train);
+      if (route) {
+        const [from, to] = route;
+        record.rail = { from, to, departureTime, arrivalTime };
+        fields.summary = `${from}站-${to}站`;
+      } else {
+        warnings.push('未识别到唯一起讫站，请在复核中补录摘要');
+      }
     } else {
       warnings.push('未识别到唯一车次，请核对票种及费用分类');
     }

@@ -10,11 +10,11 @@
       :title="label"
       @click="emit('toggle')"
     >
-      <AppIcon name="sidebar" :size="15" />
+      <AppIcon name="sidebar" />
     </button>
     <span class="caption-title">
-      <AppIcon name="brand" :size="14" class="caption-glyph" />
-      SMSW · 多系统工作台
+      <AppIcon name="brand" />
+      <strong>SMSW</strong> 多系统工作台
     </span>
     <div v-if="host === 'win32'" class="wco-spacer" aria-hidden="true"></div>
   </header>

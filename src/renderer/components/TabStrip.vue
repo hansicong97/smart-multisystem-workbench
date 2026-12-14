@@ -1,7 +1,6 @@
 <template>
   <div class="tabbar">
-    <span v-if="tabs.length" class="tab-heading">页面</span>
-    <nav v-if="tabs.length" id="tabs" aria-label="已打开页面" @keydown="onKeydown">
+    <nav v-if="tabs.length" id="tabs" ref="tablist" aria-label="已打开页面" @keydown="onKeydown">
       <div v-for="page in tabs" :key="page.id" class="tab" :data-page-id="page.id">
         <button
           class="tab-select"
@@ -19,7 +18,7 @@
           :tabindex="page.id === active?.id ? 0 : -1"
           @click="dispatch({ type: 'close', id: page.id })"
         >
-          <AppIcon name="close" :size="12" />
+          <AppIcon name="close" />
         </button>
       </div>
     </nav>
@@ -27,10 +26,16 @@
 </template>
 
 <script setup lang="ts">
+import { ref, watch } from 'vue';
 import { useWorkbench } from '../store.js';
 import AppIcon from './AppIcon.vue';
 
 const { tabs, active, dispatch, pageName } = useWorkbench();
+
+const tablist = ref<HTMLElement>();
+watch(() => active.value?.id, (id) => {
+  tablist.value?.querySelector(`[data-page-id="${id}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}, { flush: 'post' });
 
 // Spec keyboard path: Tab enters the selected tab, arrows move, Home/End jump,
 // Delete closes. Buttons keep role=button + aria-pressed for the existing contract.

@@ -50,7 +50,7 @@ window.CurrentUserId = 'fixture-oa-user';
 if (document.body.dataset.cap4 === 'true') {
   let attachmentSequence = 0;
   function setupAttachment(row) {
-    const area = row.querySelector('.affix_16').parentElement;
+    const area = row.querySelector('.fixture-attachment-area');
     const reference = String(++attachmentSequence);
     area.id = 'attachmentArea' + reference;
     row.querySelector('input[name=id]').value = reference;
@@ -61,7 +61,7 @@ if (document.body.dataset.cap4 === 'true') {
     if (!event.target.matches('.affix_16')) return;
     const topDocument = window.top.document;
     if (topDocument.querySelector('iframe[src*="/seeyon/fileUpload.do"]')) return;
-    const area = event.target.parentElement;
+    const area = event.target.closest('[fieldval]').querySelector('.fixture-attachment-area');
     const modal = topDocument.createElement('iframe');
     modal.title = '上传本地文件';
     const params = new URLSearchParams({ attachmentTrId: area.id.replace('attachmentArea', ''), embedInput: 'field0273' });

@@ -1,5 +1,5 @@
 import { computed, ref, shallowRef } from 'vue';
-import type { AppId, WorkbenchApp, WorkbenchCommand, WorkbenchPage, WorkbenchState } from '../shared/workbench.js';
+import type { AppId, WorkbenchCommand, WorkbenchPage, WorkbenchState } from '../shared/workbench.js';
 
 // Single workbench instance: state lives in the main process and arrives via
 // snapshot/onState; components share these refs through useWorkbench().
@@ -7,7 +7,11 @@ const api = window.workbench;
 const state = shallowRef<WorkbenchState | null>(null);
 const error = ref('');
 
-const apps = computed(() => state.value?.apps ?? []);
+// Keep the OA and worktime entry points together without changing source grouping.
+const appOrder: AppId[] = ['oa', 'worktime', 'gitlab', 'zentao'];
+const apps = computed(() => [...(state.value?.apps ?? [])].sort(
+  (a, b) => appOrder.indexOf(a.id) - appOrder.indexOf(b.id),
+));
 const pages = computed(() => state.value?.pages ?? []);
 const active = computed(() => pages.value.find(({ id }) => id === state.value?.active));
 const tabs = computed(() => pages.value.filter(({ siteId }) => siteId === active.value?.siteId));
@@ -37,16 +41,10 @@ function pageName(page: WorkbenchPage) {
   return page.popup && page.appId !== 'worktime' ? page.title || `${name} 子页` : name;
 }
 
-function cardAction(entry: WorkbenchApp) {
-  if (!entry.configured) return '等待配置';
-  if (entry.id === 'worktime') return '从 OA 进入 →';
-  return pages.value.some((page) => page.appId === entry.id && !page.popup) ? '继续 →' : '打开 →';
-}
-
 function navigate(type: 'back' | 'forward' | 'reload') {
   if (active.value) dispatch({ type, id: active.value.id });
 }
 
 export function useWorkbench() {
-  return { api, state, error, apps, pages, active, tabs, ui, address, notice, dispatch, openApp, pageName, cardAction, navigate };
+  return { api, state, error, apps, pages, active, tabs, ui, address, notice, dispatch, openApp, pageName, navigate };
 }

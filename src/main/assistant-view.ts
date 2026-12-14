@@ -1,6 +1,6 @@
 import { WebContentsView } from 'electron';
 import type { BrowserWindow, WebContents, WebPreferences, WindowOpenHandlerResponse } from 'electron';
-import { clampRect } from '../shared/layout.js';
+import { CAPTION_HEIGHT, clampRect } from '../shared/layout.js';
 import type { BoundsRect } from '../shared/layout.js';
 import { IPC } from '../shared/workbench.js';
 import type { WorkbenchCommand } from '../shared/workbench.js';
@@ -70,13 +70,20 @@ export class AssistantView {
     }
     if (!this.#view) return;
     const [width, height] = this.window.getContentSize();
-    const desired = scaleRect(command.rect, zoom);
-    const x = Math.max(slot.x, desired.x);
-    const y = Math.max(slot.y, desired.y);
-    const rect = clampRect({ x, y, width: desired.x + desired.width - x, height: desired.y + desired.height - y },
-      Math.min(width, slot.x + slot.width), Math.min(height, slot.y + slot.height));
-    if (!rect.width || !rect.height) return;
     const popover = command.popover ? scaleRect(command.popover, zoom) : null;
+    // A popover stays over its own web page. The local reimbursement dialog
+    // covers the client area below the native caption, regardless of the rail.
+    let rect: BoundsRect;
+    if (popover) {
+      const desired = scaleRect(command.rect, zoom);
+      const x = Math.max(slot.x, desired.x);
+      const y = Math.max(slot.y, desired.y);
+      rect = clampRect({ x, y, width: desired.x + desired.width - x, height: desired.y + desired.height - y },
+        Math.min(width, slot.x + slot.width), Math.min(height, slot.y + slot.height));
+    } else {
+      rect = { x: 0, y: CAPTION_HEIGHT, width, height: Math.max(0, height - CAPTION_HEIGHT) };
+    }
+    if (!rect.width || !rect.height) return;
     this.#open = { pageId: command.pageId, rect, popover, page, slot };
     if (this.window.contentView.children.at(-1) !== this.#view) this.window.contentView.addChildView(this.#view);
     this.#view.setBounds(rect);

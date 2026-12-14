@@ -1,36 +1,44 @@
 <template>
-  <svg
-    class="icon"
-    :width="size"
-    :height="size"
-    viewBox="0 0 16 16"
-    fill="none"
-    stroke="currentColor"
-    stroke-width="1.4"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-    aria-hidden="true"
-    v-html="markup"
-  ></svg>
+  <span class="icon" :data-icon="name" :style="{ width: size + 'px', height: size + 'px' }" aria-hidden="true"></span>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
+import type { AppId } from '../../shared/workbench.js';
 
-// Inline SVG only: the workbench CSP forbids remote assets.
-const ICONS: Record<string, string> = {
-  brand: '<rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.2" fill="currentColor" stroke="none"/><rect x="9" y="1.5" width="5.5" height="5.5" rx="1.2" fill="currentColor" stroke="none" opacity=".5"/><rect x="1.5" y="9" width="5.5" height="5.5" rx="1.2" fill="currentColor" stroke="none" opacity=".5"/><rect x="9" y="9" width="5.5" height="5.5" rx="1.2" fill="currentColor" stroke="none"/>',
-  sidebar: '<rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M5.5 2.5v11"/>',
-  settings: '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/>',
-  home: '<path d="M2.5 7L8 2.5 13.5 7v6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z"/>',
-  copy: '<rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2H3.5A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5"/>',
-  close: '<path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/>',
-  left: '<path d="M10 3L5 8l5 5"/>',
-  right: '<path d="M6 3l5 5-5 5"/>',
-  refresh: '<path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5V5h-2.5"/>',
-  chevron: '<path d="M6 3l5 5-5 5"/>',
-};
+type Glyph = AppId | 'arrow' | 'brand' | 'check' | 'chevron' | 'close' | 'copy' | 'doc' | 'helper'
+  | 'home' | 'left' | 'lock' | 'refresh' | 'right' | 'settings' | 'sidebar';
 
-const props = withDefaults(defineProps<{ name: string; size?: number }>(), { size: 16 });
-const markup = computed(() => ICONS[props.name] ?? '');
+withDefaults(defineProps<{ name: Glyph; size?: number }>(), { size: 18 });
 </script>
+
+<style>
+/* Use the design's SVGs as masks so disabled, selected and dark variants inherit
+   the control's ink. Vite inlines the assets for both local WebContents. */
+.icon {
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+  background-color: currentColor;
+  mask: center / contain no-repeat;
+  forced-color-adjust: preserve-parent-color;
+}
+.icon[data-icon='arrow'] { mask-image: url('../icons/arrow.svg?inline'); }
+.icon[data-icon='brand'] { mask-image: url('../icons/brand.svg?inline'); }
+.icon[data-icon='check'] { mask-image: url('../icons/check.svg?inline'); }
+.icon[data-icon='chevron'] { mask-image: url('../icons/chevron.svg?inline'); }
+.icon[data-icon='close'] { mask-image: url('../icons/close.svg?inline'); }
+.icon[data-icon='copy'] { mask-image: url('../icons/copy.svg?inline'); }
+.icon[data-icon='doc'] { mask-image: url('../icons/doc.svg?inline'); }
+.icon[data-icon='gitlab'] { mask-image: url('../icons/gitlab.svg?inline'); }
+.icon[data-icon='helper'] { mask-image: url('../icons/helper.svg?inline'); }
+.icon[data-icon='home'] { mask-image: url('../icons/home.svg?inline'); }
+.icon[data-icon='left'] { mask-image: url('../icons/left.svg?inline'); }
+.icon[data-icon='lock'] { mask-image: url('../icons/lock.svg?inline'); }
+.icon[data-icon='oa'] { mask-image: url('../icons/oa.svg?inline'); }
+.icon[data-icon='refresh'] { mask-image: url('../icons/refresh.svg?inline'); }
+.icon[data-icon='right'] { mask-image: url('../icons/right.svg?inline'); }
+.icon[data-icon='settings'] { mask-image: url('../icons/settings.svg?inline'); }
+.icon[data-icon='sidebar'] { mask-image: url('../icons/sidebar.svg?inline'); }
+.icon[data-icon='worktime'] { mask-image: url('../icons/worktime.svg?inline'); }
+.icon[data-icon='zentao'] { mask-image: url('../icons/zentao.svg?inline'); }
+</style>

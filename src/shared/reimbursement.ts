@@ -41,6 +41,13 @@ const invoiceFields = z.object({
 export type InvoiceFields = z.infer<typeof invoiceFields>;
 export type ReviewStatus = 'pending' | 'reviewed' | 'excluded';
 
+export interface RailJourney {
+  from: string;
+  to: string;
+  departureTime: string;
+  arrivalTime: string;
+}
+
 export interface InvoiceRecord {
   id: string;
   sourceId: string;
@@ -48,6 +55,7 @@ export interface InvoiceRecord {
   fields: InvoiceFields;
   status: ReviewStatus;
   warnings: string[];
+  rail?: RailJourney;
 }
 
 export interface PdfSource {
@@ -90,6 +98,7 @@ export interface OaFields {
 
 export interface ReadyExpense extends OaFields {
   id: string;
+  generated?: 'travelSubsidy';
   category: ExpenseCategory;
   invoiceCode: string;
   note: string;
@@ -102,6 +111,27 @@ export interface ReadyExpense extends OaFields {
 }
 
 export type FillExpense = Omit<ReadyExpense, 'category'> & { category: ExpenseCategory | '' };
+
+const subsidyOptions = z.object({
+  mode: z.enum(['auto', 'manual', 'off']),
+  includeWeekends: z.boolean(),
+  includeHolidays: z.boolean(),
+  segments: z.array(z.object({
+    end: localDate,
+    city: z.string().max(40),
+    days: z.string().max(6),
+    rate: z.enum(['', '50', '60', '80']),
+  })).max(40),
+});
+
+export type SubsidyOptions = z.infer<typeof subsidyOptions>;
+export type ManualSubsidy = SubsidyOptions['segments'][number];
+
+export interface SubsidyState {
+  options: SubsidyOptions;
+  status: 'ready' | 'pending' | 'off' | 'zero' | 'existing';
+  message: string;
+}
 
 export interface ExpenseSortDate {
   date: string;
@@ -161,6 +191,7 @@ export interface ReimbursementState {
   sources: PdfSource[];
   issues: ImportIssue[];
   expenses: ReimbursementExpense[];
+  subsidy: SubsidyState | null;
   blockers: string[];
   progress: { label: string; done: number; total: number } | null;
   preview: FormPreview | null;
@@ -179,6 +210,7 @@ export const reimbursementCommand = z.discriminatedUnion('type', [
   z.object({ type: z.literal('reorderExpense'), expenseId: id, targetId: id,
     position: z.enum(['before', 'after']), batchVersion: z.number().int().nonnegative() }),
   z.object({ type: z.literal('restoreExpenseOrder'), batchVersion: z.number().int().nonnegative() }),
+  z.object({ type: z.literal('setSubsidy'), options: subsidyOptions }),
   z.object({ type: z.literal('preview'), includeTax: z.boolean() }),
   z.object({ type: z.literal('fill'), token: id.optional(), includeTax: z.boolean(), uploadInvoices: z.boolean().optional() }),
   z.object({ type: z.literal('retryAttachments'), includeTax: z.boolean() }),

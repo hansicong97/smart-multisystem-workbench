@@ -9,6 +9,7 @@ export const taxiNumber = '00987654321098765432';
 export const railText = [
   '铁路电子客票', '发票号码：' + railNumber, '开票日期：2026年11月24日',
   '乘车日期：2026年11月21日 G123 09:30 开车', '票价：¥320.50',
+  '出发站：北京南站  到达站：上海虹桥站',
 ];
 export const taxiText = [
   '电子发票（普通发票）', '发票号码：' + taxiNumber, '开票日期：2026年11月23日',
@@ -74,6 +75,25 @@ export async function writeZip(file, entries) {
     await zip.add(name, new BlobReader(new Blob([bytes])), options);
   }
   await writeFile(file, await zip.close());
+}
+
+export function railJourneyText(number, from, to, depart, arrive, departureTime = '08:00', arrivalTime = '09:30') {
+  return [
+    '铁路电子客票', '发票号码：' + number, '开票日期：' + depart,
+    '开车时间：' + depart + ' ' + departureTime, '车次：D1234', '票价：¥100.00',
+    '发站：' + from + ' 到站：' + to, ...(arrive ? ['到达时间：' + arrive + ' ' + arrivalTime] : []),
+  ];
+}
+
+export async function subsidyTravelFiles(folder) {
+  await mkdir(folder, { recursive: true });
+  const numberA = '00000000000000300001';
+  const numberB = '00000000000000300002';
+  const direct = join(folder, '南京去程.pdf');
+  const zip = join(folder, '返程车票.zip');
+  await writeFile(direct, pdfWithText(railJourneyText(numberA, '清河', '南京南', '2026-09-30', '2026-09-30')));
+  await writeZip(zip, [['交通/南京返程.pdf', pdfWithText(railJourneyText(numberB, '南京', '北京南', '2026-10-04', ''))]]);
+  return { direct, zip, numbers: [numberA, numberB] };
 }
 
 export const sha = (value) => createHash('sha256').update(value).digest('hex');
@@ -159,6 +179,7 @@ export async function orderedReimbursementFiles(folder) {
     pdf: pdfWithText([
       '铁路电子客票', '发票号码：' + ticket.number, '开票日期：' + ticket.issued,
       (ticket.travel ? '乘车日期：' + ticket.travel + ' ' : '') + 'G345 09:30 开车', '票价：¥100.00',
+      '出发站：' + (ticket.name.includes('26日') ? '上海虹桥站 到达站：北京南站' : '北京南站 到达站：上海虹桥站'),
     ]),
   }));
   for (const ticket of tickets) await writeFile(join(folder, ticket.name), ticket.pdf);

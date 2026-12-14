@@ -1,3 +1,6 @@
+// The native titlebar must stay outside the assistant's modal WebContentsView.
+export const CAPTION_HEIGHT = 43;
+
 export type SidebarMode = 'expanded' | 'rail';
 
 export interface SidebarLayout {
@@ -10,7 +13,7 @@ export interface SidebarLayout {
 // The window's 860px minimum content width always fits the expanded sidebar.
 export function sidebarLayout(collapsed: boolean): SidebarLayout {
   if (collapsed) return { mode: 'rail', width: 56 };
-  return { mode: 'expanded', width: 192 };
+  return { mode: 'expanded', width: 174 };
 }
 
 export interface BoundsRect {

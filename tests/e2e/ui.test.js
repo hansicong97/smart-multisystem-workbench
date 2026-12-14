@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { _electron } from 'playwright-core';
+import { openAssistant } from './assistant-helpers.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const cache = join(root, '.cache');
@@ -28,7 +29,11 @@ const byName = (page, role, name) => page.getByRole(role, { name, exact: true })
 const shellState = (page) => page.evaluate(() => window.workbench.snapshot());
 
 async function start(profile) {
-  const electron = await _electron.launch({ cwd: root, args: ['.', `--user-data-dir=${profile}`], timeout: 25_000 });
+  const scale = process.env.SMSW_TEST_SCALE;
+  const electron = await _electron.launch({
+    cwd: root, args: ['.', '--mock-sites', `--user-data-dir=${profile}`,
+      ...(scale ? [`--force-device-scale-factor=${scale}`] : [])], timeout: 25_000,
+  });
   try {
     const shell = await electron.firstWindow({ timeout: 10_000 });
     shell.setDefaultTimeout(8_000);
@@ -121,21 +126,43 @@ test('统一界面边界、侧栏、设置与偏好持久化', { timeout: 150_00
   instance = await start(profile);
   const { electron, shell } = instance;
 
+  t.diagnostic('Electron scaleFactor ' + await electron.evaluate(({ screen }) => screen.getPrimaryDisplay().scaleFactor));
+  await t.test('工作台首页显示双列应用卡片，保留网页槽位并隐藏空导航条', async () => {
+    await setContentSize(electron, 1130, 780);
+    const cards = shell.locator('#cards .card');
+    await retry(async () => {
+      assert.deepEqual(await cards.locator('strong').allTextContents(), ['OA', '工时', 'GitLab', '禅道']);
+      const rects = await cards.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().toJSON()));
+      assert.equal(rects[0].x, 244);
+      assert.equal(rects[0].y, 243);
+      // Grid tracks can have fractional CSS widths at 125% display scaling.
+      assert.equal(Math.round(rects[0].width), 406);
+      assert.equal(Math.round(rects[0].height), 146);
+      assert.equal(Math.round(rects[1].x - rects[0].right), 16);
+      assert.equal(Math.round(rects[2].y - rects[0].bottom), 16);
+      assert.equal(rects[3].x, rects[1].x);
+    });
+    assert.equal(await shell.locator('.chrome').isVisible(), false);
+    assert.equal(await shell.locator('#address').textContent(), '尚未打开页面');
+    assert.equal(await cards.locator('.mark .icon').evaluateAll((icons) =>
+      icons.length === 4 && icons.every((icon) => getComputedStyle(icon).maskImage.includes('data:image/svg+xml'))), true);
+  });
+
   await t.test('网页视图边界等于渲染层实测矩形，随窗口缩放收敛', async () => {
     await openOa(instance);
     // 初始窗口在分数 DPI 下有创建期舍入（125% 时内容高 782），先显式设定验收尺寸。
     await setContentSize(electron, 1130, 780);
-    // 默认布局：标题栏 43 + 边框 1 + 标签 40 + 命令栏 46，侧栏 192 + 分隔 1。
+    // 标题栏 43 + 间隙 11 + 标签 44 + 命令栏 47，侧栏两侧各留 12px。
     await retry(async () => {
       const rect = await assertBoundsFollowSlot(electron, shell);
-      assert.deepEqual(rect, { x: 193, y: 130, width: 937, height: 650 });
+      assert.deepEqual(rect, { x: 198, y: 145, width: 920, height: 623 });
     });
     await setContentSize(electron, 1000, 700);
     await retry(async () => {
       const rect = await assertBoundsFollowSlot(electron, shell, 1);
       // 侧栏不再按宽度自动收起，1000px 下保持展开。
-      assert.equal(rect.x, 193);
-      assert.ok(Math.abs(rect.width - (1000 - rect.x)) <= 1, `槽位宽 ${rect.width} 未收敛到内容宽`);
+      assert.equal(rect.x, 198);
+      assert.ok(Math.abs(rect.width - (1000 - rect.x - 12)) <= 1, `槽位宽 ${rect.width} 未收敛到内容宽`);
     });
     await setContentSize(electron, 1130, 780);
     await retry(() => assertBoundsFollowSlot(electron, shell));
@@ -146,7 +173,7 @@ test('统一界面边界、侧栏、设置与偏好持久化', { timeout: 150_00
     await byName(shell, 'button', '收起侧栏').click();
     await retry(async () => {
       const rect = await assertBoundsFollowSlot(electron, shell);
-      assert.equal(rect.x, 57);
+      assert.equal(rect.x, 80);
     });
     assert.equal(await shell.locator('.sidebar .mark:visible').count(), 4);
     assert.equal(await shell.locator('.sidebar .label:visible').count(), 0);
@@ -155,7 +182,7 @@ test('统一界面边界、侧栏、设置与偏好持久化', { timeout: 150_00
     // 分组标题带换成同高分隔线：所有图标纵向零位移。
     assert.deepEqual(await iconTops(shell), topsExpanded);
     await byName(shell, 'button', '展开侧栏').click();
-    await retry(async () => assert.equal((await slotRect(shell)).x, 193));
+    await retry(async () => assert.equal((await slotRect(shell)).x, 198));
     assert.deepEqual(await iconTops(shell), topsExpanded);
     assert.equal(await shell.locator('#mode').textContent(), '本地模拟站');
 
@@ -163,21 +190,63 @@ test('统一界面边界、侧栏、设置与偏好持久化', { timeout: 150_00
     await setContentSize(electron, 860, 650);
     await retry(async () => {
       const rect = await assertBoundsFollowSlot(electron, shell, 1);
-      assert.equal(rect.x, 193);
+      assert.equal(rect.x, 198);
     });
     await byName(shell, 'button', '收起侧栏').click();
-    await retry(async () => assert.equal((await slotRect(shell)).x, 57));
+    await retry(async () => assert.equal((await slotRect(shell)).x, 80));
     await byName(shell, 'button', '展开侧栏').click();
-    await retry(async () => assert.equal((await slotRect(shell)).x, 193));
+    await retry(async () => assert.equal((await slotRect(shell)).x, 198));
     await setContentSize(electron, 1130, 780);
+    await retry(() => assertBoundsFollowSlot(electron, shell));
+  });
+
+  await t.test('高对比度回退为实色，减少动态效果时切换侧栏仍保持网页边界', async () => {
+    const original = (await shellState(shell)).ui.material;
+    t.diagnostic('初始窗口材质 ' + original);
+    try {
+      await shell.emulateMedia({ contrast: 'more', reducedMotion: 'reduce' });
+      await retry(async () => {
+        assert.equal((await shellState(shell)).ui.material, 'solid');
+        assert.equal(await shell.evaluate(() => document.documentElement.dataset.material), 'solid');
+      });
+      await byName(shell, 'button', '收起侧栏').click();
+      await retry(async () => assert.equal((await assertBoundsFollowSlot(electron, shell)).x, 80));
+      assert.equal(await shell.locator('.workbench').evaluate((root) => getComputedStyle(root).transitionDuration), '0s');
+      await byName(shell, 'button', '展开侧栏').click();
+      await retry(async () => assert.equal((await assertBoundsFollowSlot(electron, shell)).x, 198));
+    } finally {
+      await shell.emulateMedia({ contrast: null, reducedMotion: null });
+    }
+    await retry(async () => assert.equal((await shellState(shell)).ui.material, original));
+  });
+
+  await t.test('网页加载失败时显示工作台重试按钮，重载后恢复原标签和视图', async () => {
+    const oa = await waitForPage(electron, [oaLogin]);
+    const initial = await shellState(shell);
+    await oa.route('**' + oaLogin, (route) => route.abort('connectionfailed'), { times: 1 });
+    await byName(shell, 'button', '刷新').click();
+    const retryButton = byName(shell, 'button', '重新加载');
+    await retryButton.waitFor();
+    assert.equal(await shell.locator('.load-error .icon').evaluate((icon) =>
+      getComputedStyle(icon).backgroundColor !== getComputedStyle(icon.parentElement).backgroundColor), true);
+    await retry(async () => assert.equal(await visibleViewCount(electron), 0));
+    await byName(shell, 'button', '工作台').click();
+    assert.equal(await shell.locator('#address').textContent(), '1 个页面已打开');
+    await byName(shell, 'button', '打开 OA').click();
+    await retryButton.waitFor();
+    await retryButton.click();
+    await byName(oa, 'heading', 'OA 模拟登录').waitFor();
+    await retryButton.waitFor({ state: 'hidden' });
+    assert.equal((await shellState(shell)).active, initial.active);
     await retry(() => assertBoundsFollowSlot(electron, shell));
   });
 
   await t.test('设置覆盖网页时隐藏视图，Esc 恢复边界与焦点', async () => {
     await byName(shell, 'button', '设置').click();
-    await shell.getByRole('dialog').waitFor();
-    assert.equal(await shell.locator('.preference-row').count(), 3);
-    assert.equal(await byName(shell, 'checkbox', '承担人同申请人').isChecked(), true);
+    const settings = byName(shell, 'dialog', '设置');
+    await settings.waitFor();
+    assert.deepEqual(await settings.getByRole('heading', { level: 3 }).allTextContents(), ['外观', '字号']);
+    assert.equal(await byName(settings, 'checkbox', '承担人同申请人').count(), 0);
     await retry(async () => assert.equal(await visibleViewCount(electron), 0));
     await shell.keyboard.press('Escape');
     await shell.getByRole('dialog').waitFor({ state: 'hidden' });
@@ -207,15 +276,15 @@ test('统一界面边界、侧栏、设置与偏好持久化', { timeout: 150_00
       await assertBoundsFollowSlot(electron, shell);
     });
 
-    // 侧栏开关唯一入口在标题条；1px 分隔是工作区 border-left（x=57）。
+    // 侧栏开关唯一入口在标题条，收起后保留 56px 图标栏和两侧间隙。
     assert.equal(await shell.locator('.caption-toggle').count(), 1);
     assert.equal(await shell.locator('.sidebar-toggle').count(), 0);
     const tops = await iconTops(shell);
     await shell.locator('.caption-toggle').click();
-    await retry(async () => assert.equal((await slotRect(shell)).x, 57));
+    await retry(async () => assert.equal((await slotRect(shell)).x, 80));
     assert.deepEqual(await iconTops(shell), tops);
     await shell.locator('.caption-toggle').click();
-    await retry(async () => assert.equal((await slotRect(shell)).x, 193));
+    await retry(async () => assert.equal((await slotRect(shell)).x, 198));
   });
 
   await t.test('标签键盘路径：方向键、Home/End 与 Delete', async () => {
@@ -240,14 +309,21 @@ test('统一界面边界、侧栏、设置与偏好持久化', { timeout: 150_00
     await retry(async () => assert.deepEqual(await shell.locator('#tabs .tab-select').allTextContents(), ['OA']));
   });
 
-  await t.test('偏好重启恢复', async () => {
+  await t.test('工作台与误餐助手的偏好重启恢复', async () => {
     await byName(shell, 'button', '设置').click();
     await byName(shell, 'button', '浅色').click();
-    await byName(shell, 'checkbox', '承担人同申请人').uncheck();
-    await retry(async () => assert.equal((await shellState(shell)).ui.mealUndertakerIsApplicant, false));
     await retry(async () => assert.equal(await shell.evaluate(() => document.documentElement.dataset.appearance), 'light'));
     await shell.keyboard.press('Escape');
     await retry(async () => assert.equal(await visibleViewCount(electron), 1));
+
+    const oa = await waitForPage(electron, ['/seeyon/main.do']);
+    await byName(oa, 'link', '误餐补贴').click();
+    const assistant = await openAssistant(electron, shell);
+    await byName(assistant, 'checkbox', '承担人同申请人').uncheck();
+    await retry(async () => assert.equal((await shellState(shell)).ui.mealUndertakerIsApplicant, false));
+    await byName(assistant, 'button', '关闭助手').click();
+    await assistant.locator('.assistant-panel').waitFor({ state: 'hidden' });
+
     await byName(shell, 'button', '收起侧栏').click();
     // 等主进程回显收起状态，确保偏好已处理后再关闭。
     await retry(async () => assert.equal((await shellState(shell)).ui.sidebarCollapsed, true));
@@ -266,8 +342,15 @@ test('统一界面边界、侧栏、设置与偏好持久化', { timeout: 150_00
     assert.deepEqual(saved, { appearance: 'light', fontSize: 'large', sidebarCollapsed: true, mealUndertakerIsApplicant: false });
     assert.equal(await instance.shell.evaluate(() => document.documentElement.dataset.appearance), 'light');
     // 重启后保持图标栏，直到用户主动展开。
-    assert.equal((await slotRect(instance.shell)).x, 57);
+    assert.equal((await slotRect(instance.shell)).x, 80);
     await byName(instance.shell, 'button', '展开侧栏').click();
-    await retry(async () => assert.equal((await slotRect(instance.shell)).x, 193));
+    await retry(async () => assert.equal((await slotRect(instance.shell)).x, 198));
+
+    await byName(instance.shell, 'button', '打开 OA').click();
+    const restoredOa = await waitForPage(instance.electron, ['/seeyon/main.do']);
+    await byName(restoredOa, 'link', '误餐补贴').click();
+    const restoredAssistant = await openAssistant(instance.electron, instance.shell);
+    assert.equal(await byName(restoredAssistant, 'checkbox', '承担人同申请人').isChecked(), false);
+    assert.equal(await restoredOa.frameLocator('#zwIframe').locator('#field0073_txt').inputValue(), '');
   });
 });

@@ -18,12 +18,13 @@
       </div>
       <template v-else-if="state">
         <div class="reimb-overview">
-          <span v-if="state.input === 'files'">
-            <strong>{{ state.sources.length }} 份 PDF</strong><small>{{ reviewed }} / {{ reviewable }} 项已复核</small>
-          </span>
-          <span v-else><strong>已复核清单</strong><small>{{ state.expenses.length }} 条费用</small></span>
+          <div class="reimb-batch-title">
+            <strong>{{ state.input === 'files' ? state.sources.length + ' 份 PDF' : '已复核清单' }}</strong>
+            <small v-if="state.input === 'files'">{{ reviewed }} / {{ reviewable }} 项已复核</small>
+          </div>
+          <span>{{ state.expenses.length }} 条费用<template v-if="subsidyExpense"> · 含差旅补贴 1 条</template></span>
           <button v-if="state.input === 'files' && state.records.length" ref="reviewEntry" type="button" class="reimb-button" :disabled="busy"
-            @click="reviewMode = 'original'">查看原件</button>
+            @click="reviewMode = 'original'"><AppIcon name="doc" :size="16" />查看原件</button>
         </div>
         <details v-if="state.issues.length" class="reimb-issues" :open="state.issues.some((issue) => issue.kind === 'failed' && !issue.excluded)">
           <summary>导入结果（{{ state.issues.length }}）</summary>
@@ -42,6 +43,53 @@
           <ul><li v-for="item in state.blockers" :key="item">{{ item }}</li></ul>
         </div>
 
+        <details v-if="state.input === 'files' && state.subsidy && state.subsidy.status !== 'existing'" class="reimb-subsidy">
+          <summary>差旅补贴<template v-if="subsidyExpense"> · ¥{{ subsidyExpense.amount }}</template><template v-else-if="state.subsidy.status === 'pending'"> · 待核定</template><AppIcon name="chevron" :size="16" /></summary>
+          <div class="reimb-subsidy-body">
+            <label class="reimb-subsidy-field">计算方式
+              <select :value="state.subsidy.options.mode" :disabled="busy"
+                @change="setSubsidy({ mode: ($event.target as HTMLSelectElement).value as SubsidyOptions['mode'] })">
+                <option value="auto">按火车票计算</option>
+                <option value="manual">手工核定</option>
+                <option value="off">本次不生成</option>
+              </select>
+            </label>
+            <template v-if="state.subsidy.options.mode === 'auto'">
+              <label class="reimb-tax">
+                <input type="checkbox" :checked="state.subsidy.options.includeWeekends" :disabled="busy"
+                  @change="setSubsidy({ includeWeekends: ($event.target as HTMLInputElement).checked })">包括周末
+              </label>
+              <label class="reimb-tax">
+                <input type="checkbox" :checked="state.subsidy.options.includeHolidays" :disabled="busy"
+                  @change="setSubsidy({ includeHolidays: ($event.target as HTMLInputElement).checked })">包括节假日
+              </label>
+            </template>
+            <form v-else-if="state.subsidy.options.mode === 'manual'" class="reimb-subsidy-body"
+              @submit.prevent="setSubsidy({ segments: manualInputs })">
+              <div v-for="(segment, index) in manualSubsidy" :key="index" class="reimb-subsidy-fields">
+                <label class="reimb-subsidy-field">结束日期<input v-model="segment.end" type="date" :disabled="busy"></label>
+                <label class="reimb-subsidy-field">目的地<input v-model="segment.city" maxlength="40" :disabled="busy"></label>
+                <label class="reimb-subsidy-field">核定天数<input v-model="segment.days" inputmode="numeric" maxlength="6" :disabled="busy"></label>
+                <label class="reimb-subsidy-field">日标准
+                  <select v-model="segment.rate" :disabled="busy">
+                    <option value="">选择日标准</option><option value="50">50 元/天</option>
+                    <option value="60">60 元/天</option><option value="80">80 元/天</option>
+                  </select>
+                </label>
+                <button v-if="manualSubsidy.length > 1" type="button" class="reimb-button reimb-wide" :disabled="busy"
+                  :aria-label="'移除第 ' + (index + 1) + ' 段行程'" @click="manualSubsidy.splice(index, 1)">移除此段</button>
+              </div>
+              <div class="reimb-actions">
+                <button type="submit" class="reimb-button" :disabled="busy">计算补贴</button>
+                <button type="button" class="reimb-button" :disabled="busy || manualSubsidy.length >= 40"
+                  @click="manualSubsidy.push(emptySubsidy())">添加行程</button>
+              </div>
+            </form>
+            <p class="reimb-muted" role="status">{{ subsidyDirty ? '核定参数已修改，请重新计算补贴' : subsidyExpense?.summary || state.subsidy.message }}</p>
+          </div>
+        </details>
+        <small v-else-if="state.subsidy?.status === 'existing'">{{ state.subsidy.message }}</small>
+
         <template v-if="state.expenses.length">
           <label class="reimb-tax">
             <input v-model="includeTax" type="checkbox" :disabled="busy">
@@ -51,11 +99,11 @@
             <input v-model="uploadInvoices" type="checkbox" :disabled="busy">
             同时上传电子发票
           </label>
-          <div class="reimb-actions">
-            <button type="button" class="reimb-button reimb-primary" :disabled="busy" @click="fill()">直接填写已识别项</button>
-            <button ref="previewEntry" type="button" class="reimb-button" :aria-disabled="busy" @click="openPreview">预览 OA 填写</button>
+          <div class="reimb-actions reimb-fill-actions">
+            <button ref="previewEntry" type="button" class="reimb-button reimb-primary" :aria-disabled="busy || subsidyDirty" @click="openPreview">预览 OA 填写</button>
+            <button type="button" class="reimb-button" :disabled="busy || subsidyDirty" @click="fill()">直接填写已识别项</button>
           </div>
-          <div v-if="state.result" class="reimb-check" role="status">
+          <div v-if="state.result" class="reimb-check" :class="{ 'reimb-complete': !state.result.remaining && !needsAttachmentRetry }" role="status">
             <strong>{{ state.result.message }}</strong>
             <p>已新增 {{ state.result.filled }} 条 · 已匹配 {{ state.result.matched }} 条 · 待处理 {{ state.result.remaining }} 条</p>
             <p v-if="state.result.updated">已补填 {{ state.result.updated }} 条</p>
@@ -85,7 +133,7 @@
               @click="run({ type: 'retryAttachments', includeTax })">重试未挂载发票</button>
           </details>
           <details v-if="state.expenses.length" class="reimb-attachments" open>
-            <summary>费用与待挂附件（{{ state.expenses.length }} 条）</summary>
+            <summary>费用明细（{{ state.expenses.length }} 条）</summary>
             <ol>
               <li v-for="expense in state.expenses" :key="expense.id">
                 <div class="reimb-expense">
@@ -125,7 +173,7 @@
       <header class="reimb-header">
         <div>
           <h2 id="reimb-document-heading" tabindex="-1" data-review-heading>{{ reviewMode === 'original' ? '票据原件' : '发票复核' }}</h2>
-          <small>当前 OA 差旅报销单</small>
+          <small>{{ review?.currentPage || '当前 OA 差旅报销单' }}</small>
         </div>
         <button type="button" class="icon-button" aria-label="关闭票据窗口" title="关闭票据窗口" @click="returnToOa">
           <AppIcon name="close" />
@@ -136,6 +184,7 @@
       <ReimbursementReview ref="review" :state="state" :visible="visible && originalWindow"
         :editing="reviewMode === 'review'" :run="run" />
       <footer class="reimb-footer reimb-actions">
+        <small v-if="reviewMode === 'review'">修改会保存在当前导入批次。</small>
         <button type="button" class="reimb-button" @click="returnToOa">返回单据</button>
         <button v-if="reviewMode === 'original'" type="button" class="reimb-button reimb-primary" @click="enterReview">进入复核</button>
         <button v-else type="button" class="reimb-button reimb-primary" @click="finishReview">完成复核</button>
@@ -147,7 +196,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { PageAssistant } from '../../shared/assistant.js';
-import type { ExpenseOrderCommand, ReimbursementCommand, ReimbursementReply, ReimbursementState } from '../../shared/reimbursement.js';
+import type { ExpenseOrderCommand, ManualSubsidy, ReimbursementCommand, ReimbursementReply, ReimbursementState, SubsidyOptions } from '../../shared/reimbursement.js';
 import AppIcon from './AppIcon.vue';
 import ReimbursementPreview from './ReimbursementPreview.vue';
 import ReimbursementReview from './ReimbursementReview.vue';
@@ -166,11 +215,23 @@ const includeTax = ref(false);
 const uploadInvoices = ref(false);
 const previewToken = ref<string>();
 const previewWorking = ref(false);
+const subsidyWorking = ref(false);
+const emptySubsidy = (): ManualSubsidy => ({ end: '', city: '', days: '', rate: '' });
+const manualSubsidy = ref<ManualSubsidy[]>([emptySubsidy()]);
 // Expense IDs that carried an OA difference in the last successful check. The
 // "需核对" list stays on them while a reorder or a new check leaves the
 // preview empty, so the selection and its original page survive.
 const reviewIds = ref<ReadonlySet<string>>(new Set());
-const busy = computed(() => previewWorking.value || !!state.value?.progress);
+const busy = computed(() => previewWorking.value || subsidyWorking.value || !!state.value?.progress);
+const subsidyExpense = computed(() => state.value?.expenses.find(({ generated }) => generated === 'travelSubsidy'));
+const appliedSubsidy = computed(() => JSON.stringify(state.value?.subsidy?.options.segments ?? []));
+const manualInputs = computed(() => manualSubsidy.value.filter((segment) => Object.values(segment).some(Boolean)));
+const subsidyDirty = computed(() => state.value?.subsidy?.options.mode === 'manual' &&
+  JSON.stringify(manualInputs.value) !== appliedSubsidy.value);
+watch(appliedSubsidy, () => {
+  const current = state.value?.subsidy?.options.segments;
+  manualSubsidy.value = current?.length ? current.map((segment) => ({ ...segment })) : [emptySubsidy()];
+});
 const originalWindow = computed(() => reviewMode.value === 'original' || reviewMode.value === 'review');
 const fileJob = computed(() => /选择报销材料|读取并识别发票材料|核验清单/u.test(state.value?.progress?.label ?? ''));
 const reviewed = computed(() => state.value?.records.filter(({ status }) => status === 'reviewed').length ?? 0);
@@ -189,6 +250,7 @@ function name(id: string) { return source(id)?.name ?? 'PDF 附件'; }
 function location(id: string) { return source(id)?.locations[0] ?? ''; }
 function expenseOrdinal(id: string) { return (state.value?.expenses.findIndex((expense) => expense.id === id) ?? -1) + 1; }
 function expenseLabel(id: string) {
+  if (id === subsidyExpense.value?.id) return '出差补贴';
   const record = state.value?.records.find((item) => item.id === id);
   return record ? name(record.sourceId) + ' · 第 ' + record.page + ' 页' : '第 ' + expenseOrdinal(id) + ' 条费用';
 }
@@ -217,9 +279,22 @@ function previewIsOpen(revision: string) {
 }
 
 function openPreview() {
-  if (busy.value) return;
+  if (busy.value || subsidyDirty.value) return;
   reviewMode.value = 'preview';
   void refreshPreview();
+}
+
+async function setSubsidy(patch: Partial<SubsidyOptions>) {
+  const options = state.value?.subsidy?.options;
+  if (!options || busy.value) return;
+  subsidyWorking.value = true;
+  try {
+    const next = { ...options, ...patch };
+    next.segments = next.segments.map((segment) => ({ ...segment }));
+    await run({ type: 'setSubsidy', options: next });
+  } finally {
+    subsidyWorking.value = false;
+  }
 }
 
 async function refreshPreview(order?: ExpenseOrderCommand) {
@@ -290,6 +365,7 @@ async function clear() {
   reviewMode.value = null;
   clearPrompt.value = false;
   uploadInvoices.value = false;
+  manualSubsidy.value = [emptySubsidy()];
 }
 
 // A closed window or a changed target ends the claim of the last check on the
@@ -299,6 +375,7 @@ watch(() => props.target.revision, () => {
   reviewIds.value = new Set();
   if (props.visible) void run({ type: 'state' });
 });
+watch(() => props.target.documentKey, () => { manualSubsidy.value = [emptySubsidy()]; });
 watch(() => props.visible, (visible) => {
   previewToken.value = undefined;
   reviewIds.value = new Set();

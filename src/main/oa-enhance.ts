@@ -90,17 +90,17 @@ export const CITY_SWAP_SCRIPT = String.raw`
     btn.setAttribute('data-smsw-swap', '1');
     btn.title = '互换出发地与目的地';
     btn.setAttribute('aria-label', '互换出发地与目的地');
-    btn.textContent = '⇄';
+    btn.textContent = '↔';
     return btn;
   }
   function ensureStyle() {
     if (document.getElementById(STYLE_ID)) return;
     var style = document.createElement('style');
     style.id = STYLE_ID;
-    style.textContent = '.smsw-city-swap{position:absolute;top:50%;right:-10px;transform:translateY(-50%);z-index:9;'
-      + 'box-sizing:border-box;width:20px;height:20px;padding:0;cursor:pointer;font-size:12px;line-height:18px;text-align:center;'
-      + 'color:#909399;background:#fff;border:1px solid #c0c4cc;border-radius:50%;box-shadow:0 1px 2px rgba(0,0,0,.08);}'
-      + '.smsw-city-swap:hover{color:#409eff;border-color:#409eff;}';
+    style.textContent = '.smsw-city-swap{position:absolute;top:50%;right:-12px;transform:translateY(-50%);z-index:9;'
+      + 'box-sizing:border-box;width:24px;height:22px;padding:0;cursor:pointer;font-size:15px;line-height:20px;text-align:center;'
+      + 'color:#254ca9;background:#e5edfe;border:1px solid #bdcff6;border-radius:7px;}'
+      + '.smsw-city-swap:hover,.smsw-city-swap:focus-visible{background:#d6e4ff;border-color:#3867e1;}';
     (document.head || document.documentElement).appendChild(style);
   }
   function decorate() {

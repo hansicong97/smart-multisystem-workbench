@@ -30,12 +30,12 @@ export function resolveMaterial(host: string, release: string, flags: Accessibil
 export function overlayColors(appearance: 'light' | 'dark', material: Material): { color: string; symbolColor: string } {
   const dark = appearance === 'dark';
   return {
-    color: material === 'mica' ? '#00000000' : dark ? '#1b1e24' : '#f9fafc',
-    symbolColor: dark ? '#e6e8ec' : '#21262f',
+    color: material === 'mica' ? '#00000000' : dark ? '#172133' : '#e9eef8',
+    symbolColor: dark ? '#eef3ff' : '#18253d',
   };
 }
 
 export function windowBackground(appearance: 'light' | 'dark', material: Material): string {
   if (material === 'mica') return '#00000000';
-  return appearance === 'dark' ? '#121418' : '#f8f9fb';
+  return appearance === 'dark' ? '#172133' : '#e9eef8';
 }

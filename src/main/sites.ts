@@ -81,6 +81,32 @@ export function allowsNavigation(site: SitePolicy, target: string, mainFrame: bo
   return url !== null && (mainFrame ? site.pageOrigins : site.frameOrigins).has(url.origin);
 }
 
+export const PDF_VIEWER_ENTRY = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html';
+
+export function isOaPdfPreviewResponse(site: SitePolicy, parentUrl: string, response: {
+  url: string;
+  statusCode: number;
+  initiatorOrigin?: string;
+  responseHeaders?: Record<string, string[]>;
+}): boolean {
+  const pdf = parseWebUrl(response.url);
+  const parent = parseWebUrl(parentUrl);
+  if (!pdf || pdf.pathname !== '/seeyon/fileDownload.do' || !site.pageOrigins.has(pdf.origin) ||
+      parent?.origin !== pdf.origin || response.initiatorOrigin !== pdf.origin ||
+      (response.statusCode !== 200 && response.statusCode !== 206)) return false;
+
+  const types: string[] = [];
+  for (const [name, values] of Object.entries(response.responseHeaders ?? {})) {
+    switch (name.toLowerCase()) {
+      case 'content-type': types.push(...values); break;
+      case 'content-disposition':
+        if (values.some((value) => /^\s*attachment\b/iu.test(value))) return false;
+        break;
+    }
+  }
+  return types.length === 1 && types[0].split(';', 1)[0].trim().toLowerCase() === 'application/pdf';
+}
+
 export function displayAddress(target: string): string {
   const url = parseWebUrl(target);
   return url ? `${url.origin}${url.pathname}` : '';

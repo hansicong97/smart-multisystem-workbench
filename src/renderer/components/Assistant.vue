@@ -1,13 +1,15 @@
 <template>
   <button v-if="context" ref="entry" id="open-assistant" class="assistant-entry" type="button"
-    aria-haspopup="dialog" :aria-expanded="open" @click="open ? close() : open = true">助手</button>
+    aria-haspopup="dialog" :aria-expanded="open" @click="open ? close() : open = true">
+    <AppIcon name="helper" />助手
+  </button>
   <Teleport v-if="surface" :to="surface">
     <div v-show="open" class="assistant-layer" :class="{ 'assistant-layer-large': large }">
       <section ref="panel" class="assistant-panel" :class="{ 'assistant-panel-large': large }"
         :style="large ? undefined : panelStyle" :role="large ? undefined : 'dialog'"
         :aria-labelledby="large ? undefined : 'assistant-heading'">
         <header v-show="!large" class="assistant-header">
-          <h2 id="assistant-heading" ref="heading" tabindex="-1">助手</h2>
+          <h2 id="assistant-heading" ref="heading" tabindex="-1"><AppIcon name="helper" />助手</h2>
           <button type="button" class="icon-button" aria-label="关闭助手" title="关闭助手" @click="close(true)">
             <AppIcon name="close" />
           </button>
@@ -38,12 +40,13 @@ const panel = ref<HTMLElement>();
 const heading = ref<HTMLElement>();
 const surface = shallowRef<HTMLElement>();
 const geometry = shallowRef<{ box: BoundsRect; frame: BoundsRect; maxHeight: number }>();
+const popoverWidth = 350;
 const panelStyle = computed(() => {
   const value = geometry.value;
   return value ? {
     width: `${value.box.width}px`, maxHeight: `${value.maxHeight}px`,
     marginLeft: `${value.box.x - value.frame.x}px`, marginTop: `${value.box.y - value.frame.y}px`,
-  } : { width: '320px', visibility: 'hidden' as const };
+  } : { width: `${popoverWidth}px`, visibility: 'hidden' as const };
 });
 
 let child: Window | null = null;
@@ -134,13 +137,13 @@ function measure() {
   const anchor = entry.value && elementBounds(entry.value);
   if (!slot || !anchor || !open.value || !panel.value || !visibleFor) return;
   if (props.large) {
-    void report(slot, null);
+    void report(elementBounds(document.documentElement), null);
     return;
   }
   const right = anchor.x + anchor.width;
   const top = anchor.y + anchor.height + 8;
   const bottom = slot.y + slot.height;
-  const width = Math.max(0, Math.min(320, right - slot.x - 8));
+  const width = Math.max(0, Math.min(popoverWidth, right - slot.x - 8));
   const height = Math.max(0, bottom - top - 8);
   const x = right - width;
   const frameX = Math.max(slot.x, x - 24);

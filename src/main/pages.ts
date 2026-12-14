@@ -1,7 +1,7 @@
 import { session, webFrameMain, WebContentsView } from 'electron';
-import type { BrowserWindow, DownloadItem, Event as ElectronEvent, Rectangle, Session, WebContents, WebFrameMain, WebPreferences } from 'electron';
+import type { BrowserWindow, DownloadItem, Event as ElectronEvent, OnBeforeRequestListenerDetails, Rectangle, Session, WebContents, WebFrameMain, WebPreferences } from 'electron';
 import { createHash, randomUUID } from 'node:crypto';
-import { allowsNavigation, APPS, displayAddress } from './sites.js';
+import { allowsNavigation, APPS, displayAddress, isOaPdfPreviewResponse, PDF_VIEWER_ENTRY } from './sites.js';
 import type { SitePolicy, SiteRegistry } from './sites.js';
 import { describeSitePage, WORKTIME_GUIDANCE } from './site-flow.js';
 import { CITY_SWAP_SCRIPT, isOaFormFrame } from './oa-enhance.js';
@@ -23,6 +23,13 @@ export const SITE_PREFERENCES = {
   webSecurity: true,
 } satisfies WebPreferences;
 
+interface OaPdfPreview {
+  url: string;
+  viewerFrameId?: number;
+}
+
+const pdfStreamUrl = /^chrome-extension:\/\/mhjfbmdgcfjbbpaeojofohoefgiehjai\/[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/u;
+
 interface Page {
   id: number;
   view: WebContentsView;
@@ -35,6 +42,7 @@ interface Page {
   generation: number;
   assistant: Omit<AssistantForm, 'selection'> | null;
   assistantProbe?: ReturnType<typeof setTimeout>;
+  pdfPreviews?: WeakMap<WebFrameMain, OaPdfPreview>;
 }
 
 type DownloadListener = (event: ElectronEvent, item: DownloadItem, contents: WebContents | null) => void;
@@ -153,7 +161,8 @@ export class Pages {
       return;
     }
     if (command.type === 'reportAssistant') {
-      const target = this.currentAssistant(command);
+      const modal = command.rect && !command.popover;
+      const target = this.currentAssistant(command, modal ? 'reimbursement' : undefined);
       const page = target && this.#pages.get(target.pageId);
       if (page && this.#rect && !this.#overlay) this.assistantView.report(command, zoom, page.view.webContents, this.#rect);
       return;
@@ -205,8 +214,9 @@ export class Pages {
       clearTimeout(assistantProbe);
       if (!view.webContents.isDestroyed()) view.webContents.close();
     }
-    for (const { browserSession, download } of this.#sessions.values()) {
+    for (const [siteId, { browserSession, download }] of this.#sessions) {
       browserSession.webRequest.onBeforeRequest(null);
+      if (siteId === 'oa') browserSession.webRequest.onHeadersReceived(null);
       browserSession.removeListener('will-download', download);
     }
     this.#sessions.clear();
@@ -239,9 +249,19 @@ export class Pages {
 
   #syncVisibility() {
     if (this.#active === null) return;
-    this.#pages.get(this.#active)?.view.setVisible(
-      this.#rect !== null && this.#rect.width > 0 && this.#rect.height > 0 && this.#overlay === null,
+    const page = this.#pages.get(this.#active);
+    page?.view.setVisible(
+      !page.error && this.#rect !== null && this.#rect.width > 0 && this.#rect.height > 0 && this.#overlay === null,
     );
+  }
+
+  // Failed navigations use the local retry panel in the same measured slot.
+  // Keep the page and session alive so back, reload and tab switching still work.
+  #setPageError(page: Page, error: string) {
+    if (page.error === error) return;
+    page.error = error;
+    if (page.id === this.#active) this.#syncVisibility();
+    this.#emit();
   }
 
   #select(id: number | null) {
@@ -341,6 +361,19 @@ export class Pages {
     ])).digest('hex');
   }
 
+  #allowPdfViewerRequest(details: OnBeforeRequestListenerDetails): boolean {
+    if (details.url !== PDF_VIEWER_ENTRY || details.resourceType !== 'subFrame' ||
+        details.initiatorOrigin !== undefined || details.webContentsId === undefined) return false;
+    const page = this.#pages.get(details.webContentsId);
+    const frame = details.frame;
+    const parent = frame && !frame.detached && frame.parent;
+    if (!page?.pdfPreviews || !frame || !parent || parent.detached || frame.url !== 'about:blank') return false;
+    const preview = page.pdfPreviews.get(parent);
+    if (!preview || preview.url !== parent.url || preview.viewerFrameId !== undefined) return false;
+    preview.viewerFrameId = frame.frameTreeNodeId;
+    return true;
+  }
+
   #sessionFor(siteId: SiteId, site: SitePolicy): Session {
     const existing = this.#sessions.get(siteId);
     if (existing) return existing.browserSession;
@@ -352,12 +385,28 @@ export class Pages {
     browserSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     // Check document requests in this partition, including initial iframe loads and history navigations.
     browserSession.webRequest.onBeforeRequest({ urls: ['<all_urls>'], types: ['mainFrame', 'subFrame'] },
-      ({ resourceType, url, webContentsId }, respond) => {
-        const cancel = !allowsNavigation(site, url, resourceType === 'mainFrame');
+      (details, respond) => {
+        const { resourceType, url, webContentsId } = details;
+        const cancel = !allowsNavigation(site, url, resourceType === 'mainFrame') &&
+          (siteId !== 'oa' || !this.#allowPdfViewerRequest(details));
         respond({ cancel });
         if (cancel && webContentsId === this.#active) this.#blockedNavigation(url);
       },
     );
+    if (siteId === 'oa') {
+      browserSession.webRequest.onHeadersReceived({ urls: ['*://*/seeyon/fileDownload.do*'], types: ['subFrame'] },
+        (details, respond) => {
+          const page = details.webContentsId === undefined ? undefined : this.#pages.get(details.webContentsId);
+          const frame = details.frame;
+          const parent = frame && !frame.detached && frame.parent;
+          if (page?.pdfPreviews && details.resourceType === 'subFrame' && frame && parent && !parent.detached &&
+              isOaPdfPreviewResponse(site, parent.url, details)) {
+            page.pdfPreviews.set(frame, { url: details.url });
+          }
+          respond({});
+        },
+      );
+    }
     const download: DownloadListener = (event, item, contents) => {
       const page = contents ? this.#pages.get(contents.id) : undefined;
       if (!page || !item.getURLChain().every((url) => allowsNavigation(site, url, false))) {
@@ -400,8 +449,7 @@ export class Pages {
     if (!allowsNavigation(page.site, url, true)) return;
     page.view.webContents.loadURL(url).catch((error) => {
       if (error.code !== 'ERR_ABORTED' && this.#pages.has(page.id)) {
-        page.error = `页面加载失败 · ${error.code || '请重试'}`;
-        this.#emit();
+        this.#setPageError(page, `页面加载失败 · ${error.code || '请重试'}`);
       }
     });
   }
@@ -409,8 +457,12 @@ export class Pages {
   #register(view: WebContentsView, siteId: SiteId, site: SitePolicy, requestedUrl: string, opener: number | null = null) {
     const contents = view.webContents;
     const page: Page = { id: contents.id, view, siteId, site, opener, requestedUrl, error: '', downloads: new Set(), generation: 0, assistant: null };
+    if (siteId === 'oa') page.pdfPreviews = new WeakMap();
     this.#pages.set(page.id, page);
     view.setVisible(false);
+    // Native web pages sit above the CSS workspace. Keep the corner inset
+    // small at the top edge, where the site may draw its own scroll controls.
+    view.setBorderRadius(12);
     this.window.contentView.addChildView(view);
 
     const restrict = (event: ElectronEvent & { url: string; isMainFrame: boolean }) => {
@@ -419,7 +471,18 @@ export class Pages {
         this.#blockedNavigation(event.url);
       }
     };
-    contents.on('will-frame-navigate', restrict);
+    contents.on('will-frame-navigate', (event) => {
+      // The native viewer resolves its per-document stream in its own child.
+      if (page.pdfPreviews && !event.isMainFrame && pdfStreamUrl.test(event.url)) {
+        const frame = event.frame;
+        const viewer = frame && !frame.detached && frame.parent;
+        const pdf = viewer && !viewer.detached && viewer.parent;
+        const preview = pdf && !pdf.detached && page.pdfPreviews.get(pdf);
+        if (preview && frame && viewer && pdf && frame.url === '' && event.initiator === viewer &&
+            viewer.url === PDF_VIEWER_ENTRY && preview.viewerFrameId === viewer.frameTreeNodeId && preview.url === pdf.url) return;
+      }
+      restrict(event);
+    });
     contents.on('will-redirect', restrict);
     contents.setWindowOpenHandler(({ url }) => {
       // Some OA pages open an empty child before setting its document URL.
@@ -452,15 +515,18 @@ export class Pages {
       return false;
     };
     contents.on('did-start-navigation', (event) => {
+      if (page.pdfPreviews && !event.isSameDocument) {
+        if (event.isMainFrame) page.pdfPreviews = new WeakMap();
+        else if (event.frame) page.pdfPreviews.delete(event.frame);
+      }
       if (affectsAssistant(event.url, event.isMainFrame, event.frame)) this.#invalidateAssistant(page);
       if (event.isMainFrame && allowsNavigation(site, event.url, true)) {
         page.requestedUrl = event.url;
-        page.error = '';
+        this.#setPageError(page, '');
       }
     });
     contents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
-      if (isMainFrame && code !== -3) page.error = `页面加载失败 · ${description}`;
-      this.#emit();
+      if (isMainFrame && code !== -3) this.#setPageError(page, `页面加载失败 · ${description}`);
     });
     const publish = () => this.#emit();
     contents.on('did-start-loading', publish);
@@ -493,9 +559,9 @@ export class Pages {
     });
     contents.on('page-title-updated', publish);
     contents.on('render-process-gone', () => {
+      if (page.pdfPreviews) page.pdfPreviews = new WeakMap();
       this.#invalidateAssistant(page);
-      page.error = '页面进程已退出，请刷新';
-      this.#emit();
+      this.#setPageError(page, '页面进程已退出，请刷新');
     });
     contents.on('will-prevent-unload', () => this.#setNotice('页面提示有未保存内容，请在原页处理后重试'));
     contents.once('destroyed', () => this.#remove(page));

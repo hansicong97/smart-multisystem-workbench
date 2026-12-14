@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { describeSitePage } from '../../dist/main/site-flow.js';
-import { allowsNavigation, displayAddress, mockSites, parseSites } from '../../dist/main/sites.js';
+import { allowsNavigation, displayAddress, isOaPdfPreviewResponse, mockSites, parseSites, PDF_VIEWER_ENTRY } from '../../dist/main/sites.js';
 import { workbenchCommand } from '../../dist/shared/workbench.js';
 
 test('本机配置接受显式的 HTTP 或 HTTPS 入口，校验凭据与来源格式', () => {
@@ -42,6 +42,27 @@ test('页和 iframe 分别按协议、主机和端口匹配，GitLab 与禅道�
   assert.equal(allowsNavigation(site, 'about:blank', true), false);
   assert.equal(allowsNavigation(sites.get('gitlab'), sites.get('zentao').entryUrl, true), false);
   assert.equal(allowsNavigation(sites.get('zentao'), sites.get('gitlab').entryUrl, false), false);
+});
+
+test('OA 原生 PDF 预览只识别同源预览接口返回的内联 PDF', () => {
+  const origin = 'https://oa.example.test:8443';
+  const other = 'https://frames.example.test';
+  const site = mockSites(origin, other).get('oa');
+  const parent = origin + '/seeyon/main.do';
+  const pdf = { url: origin + '/seeyon/fileDownload.do?preview=1', initiatorOrigin: origin, statusCode: 200,
+    responseHeaders: { 'Content-Type': ['Application/PDF; charset=binary'], 'Content-Disposition': ['inline'] } };
+  assert.equal(isOaPdfPreviewResponse(site, parent, pdf), true);
+  assert.equal(isOaPdfPreviewResponse(site, parent, { ...pdf, statusCode: 206 }), true);
+  assert.equal(isOaPdfPreviewResponse(site, other, pdf), false);
+  assert.equal(isOaPdfPreviewResponse(site, other, { ...pdf, url: other + '/seeyon/fileDownload.do', initiatorOrigin: other }), false);
+  for (const difference of [
+    { url: origin + '/different/fileDownload.do' }, { initiatorOrigin: undefined }, { statusCode: 302 },
+    { responseHeaders: { 'Content-Type': ['text/html'] } },
+    { responseHeaders: { 'Content-Type': ['application/pdf', 'text/html'] } },
+    { responseHeaders: { ...pdf.responseHeaders, 'Content-Disposition': [' attachment; filename=invoice.pdf'] } },
+  ]) assert.equal(isOaPdfPreviewResponse(site, parent, { ...pdf, ...difference }), false);
+  assert.equal(allowsNavigation(site, PDF_VIEWER_ENTRY, false), false);
+  assert.equal(allowsNavigation(site, PDF_VIEWER_ENTRY, true), false);
 });
 
 test('模拟站使用双来源 HTTP 配置，地址栏省略查询参数与片段', () => {

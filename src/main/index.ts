@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeTheme } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import { mkdir, readFile } from 'node:fs/promises';
 import { release } from 'node:os';
@@ -12,6 +12,7 @@ import { overlayColors, resolveMaterial, SOLID_ACCESSIBILITY, windowBackground }
 import type { AccessibilityFlags } from './materials.js';
 import { mockSites, parseSites } from './sites.js';
 import type { SiteRegistry } from './sites.js';
+import { CAPTION_HEIGHT } from '../shared/layout.js';
 import { ASSISTANT_FRAME, IPC, uiFromPreferences, workbenchCommand } from '../shared/workbench.js';
 import type { WorkbenchState, WorkbenchUi } from '../shared/workbench.js';
 import { mealRequest, reimbursementRequest } from '../shared/assistant.js';
@@ -60,7 +61,6 @@ function syncChrome(window: BrowserWindow, ui: WorkbenchUi) {
   window.setBackgroundColor(windowBackground(ui.appearance, ui.material));
 }
 
-const CAPTION_HEIGHT = 43;
 // Native window controls need the custom titlebar; the renderer draws the same
 // caption strip on both hosts.
 const chromeOverlay = process.platform === 'win32';
@@ -103,10 +103,11 @@ async function loadRegistry(): Promise<Registry> {
   }
 }
 
-function createWindow(registry: Registry) {
+function createWindow(registry: Registry, icon: Electron.NativeImage) {
   const ui = currentUi();
   const window = new BrowserWindow({
     title: 'SMSW',
+    icon,
     width: 1130,
     height: 780,
     minWidth: 860,
@@ -226,10 +227,14 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(process.platform === 'darwin'
     ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }])
     : null);
+  const iconDirectory = join(app.getAppPath(), 'assets', 'app-icons');
+  const { variant } = JSON.parse(await readFile(join(iconDirectory, 'default.json'), 'utf8'));
+  const icon = nativeImage.createFromBuffer(await readFile(join(iconDirectory, `${variant}.png`)));
+  if (!app.isPackaged) app.dock?.setIcon(icon);
   const registry = await loadRegistry();
-  createWindow(registry);
+  createWindow(registry, icon);
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow(registry);
+    if (BrowserWindow.getAllWindows().length === 0) createWindow(registry, icon);
   });
 }).catch((error) => {
   console.error('工作台启动失败', error);

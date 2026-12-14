@@ -1,16 +1,20 @@
 .assistant-entry {
+  display: inline-flex;
   flex: none;
-  width: 64px;
-  height: var(--control-height);
-  padding: 0 var(--space-2);
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 72px;
+  height: 34px;
+  padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
   font-size: calc(13px * var(--font-scale));
+  font-weight: 600;
 }
 .assistant-entry:hover { background: var(--hover); }
-.assistant-entry[aria-expanded='true'] { border-color: var(--accent-soft); background: var(--accent-soft); color: var(--accent); }
-.assistant-entry:focus-visible { outline-offset: -2px; }
+.assistant-entry[aria-expanded='true'] { border-color: var(--focus); background: var(--nav-selected); color: var(--info); }
 
 :root[data-assistant-surface] { background: transparent; }
 .assistant-portal, .assistant-layer-large { width: 100%; height: 100%; }
@@ -19,74 +23,202 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid var(--line);
+  border: 1px solid var(--rim);
   border-radius: var(--radius-lg);
-  background: var(--surface);
-  box-shadow: 0 8px 24px rgb(24 40 57 / .16);
+  /* A native sibling view cannot blur the OA page behind the assistant. */
+  background: linear-gradient(var(--glass), var(--glass)), var(--canvas);
+  box-shadow: var(--popover-shadow);
+  font-size: calc(13px * var(--font-scale));
 }
 .assistant-header {
   display: flex;
   flex: none;
   align-items: center;
   justify-content: space-between;
-  height: 54px;
-  padding: 0 var(--space-3);
-  border-bottom: 1px solid var(--line);
+  height: 58px;
+  padding: 0 14px 0 16px;
+  border-bottom: 1px solid var(--rule);
   background: var(--chrome);
 }
-.assistant-header h2 { font-size: calc(14px * var(--font-scale)); font-weight: 700; margin: 0; }
+.assistant-header h2, .meal-tool h3, .reimb-body h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: calc(19px * var(--font-scale));
+  line-height: 1.42;
+}
+.assistant-header .icon { color: var(--muted); }
 .assistant-header h2:focus { outline: none; }
-.assistant-tools { min-height: 0; overflow: auto; padding: var(--space-4); overscroll-behavior: contain; }
+.assistant-tools {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 16px;
+}
 
+/* The native assistant begins below the 43px caption. Balance the bottom
+   clearance to center the dialog against the whole window when space permits. */
 .assistant-layer-large {
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
-  padding: clamp(12px, 4vw, 56px);
+  padding: 8px 32px 51px;
   background: var(--scrim);
 }
-.assistant-panel-large { width: min(100%, 826px); height: min(100%, 535px); box-shadow: var(--dialog-shadow); }
+.assistant-panel-large {
+  width: min(100%, 1046px);
+  height: min(100%, 658px);
+  border-radius: 20px;
+  border-color: var(--line);
+  background: var(--surface);
+  box-shadow: var(--dialog-shadow);
+}
 .assistant-panel-large > .assistant-tools { display: flex; flex: 1; overflow: hidden; padding: 0; }
-.assistant-layer-large:has(.reimb-preview) { padding: clamp(10px, 1.4vw, 18px); }
-.assistant-panel-large:has(.reimb-preview) { width: min(100%, 1080px); height: min(100%, 660px); }
+.assistant-panel-large:has(.reimb-preview) { width: min(100%, 1066px); height: min(100%, 674px); }
+@media (max-height: 705px) {
+  .assistant-layer-large { padding: 8px 29px 15px; }
+  .assistant-panel-large, .assistant-panel-large:has(.reimb-preview) { height: min(100%, 630px); }
+}
 
-.assistant-action {
-  min-height: 32px;
-  padding: var(--space-1) 10px;
+/* Shared controls in both OA tools. */
+.assistant-action, .reimb-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 4px 12px;
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: var(--surface);
+  color: var(--ink);
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 500;
 }
-.assistant-action:hover:not(:disabled) { background: var(--hover); }
-.assistant-action.assistant-primary { border-color: var(--accent); background: var(--accent); color: var(--accent-ink, white); }
-[data-appearance='dark'] .assistant-action.assistant-primary { color: #182337; }
-.assistant-action.assistant-primary:hover:not(:disabled) { background: var(--accent-hover); }
-.assistant-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-
-.meal-tool, .meal-tool fieldset, .meal-checkpoint { display: grid; gap: var(--space-2); min-width: 0; }
-.meal-tool h3, .meal-tool p { margin: 0; }
-.meal-tool h3 { font-size: 1em; }
-.meal-tool fieldset { border: 0; margin: 0; padding: 0; }
-.meal-tool button[type='submit'] { justify-self: start; }
-.meal-tool summary { cursor: pointer; color: var(--muted); overflow-wrap: anywhere; }
-.meal-people { display: grid; gap: var(--space-1); margin-top: var(--space-1); }
-.meal-person { display: flex; align-items: center; gap: var(--space-1); }
-.meal-person label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.meal-person .icon-button { width: 26px; height: 26px; }
-.meal-check { display: flex; align-items: center; gap: var(--space-1); }
-.meal-check input, .meal-person input { accent-color: var(--accent); }
-.meal-dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
-.meal-dates label, .meal-options label { display: grid; gap: var(--space-1); min-width: 0; }
-.meal-options label { margin-top: var(--space-2); }
-.meal-tool input[type='date'], .meal-tool select, .meal-tool textarea {
+:is(.assistant-action, .reimb-button):hover:not(:disabled, [aria-disabled='true']) { background: var(--hover); }
+.assistant-action.assistant-primary, .reimb-button.reimb-primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+:is(.assistant-primary, .reimb-primary):hover:not(:disabled, [aria-disabled='true']) { background: var(--accent-hover); }
+.reimb-button[aria-disabled='true'] { opacity: .55; cursor: default; }
+.assistant-actions, .reimb-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.assistant-panel :is(input:not([type='checkbox']), select, textarea) {
   min-width: 0;
-  min-height: 30px;
-  padding: var(--space-1);
+  width: 100%;
+  min-height: 37px;
+  padding: 5px 8px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: var(--surface);
+  background: var(--inset);
+  color: var(--ink);
+  font-size: calc(13px * var(--font-scale));
 }
-.meal-tool textarea { resize: vertical; }
-.meal-checkpoint { padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius); background: var(--canvas); }
-.meal-checkpoint ol { margin: var(--space-1) 0 0; padding-inline-start: 20px; }
+.assistant-panel textarea { resize: vertical; }
+.assistant-panel input[type='checkbox'] {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--accent);
+}
+@media (forced-colors: none) {
+  .assistant-panel input[type='checkbox'] {
+    appearance: none;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+  }
+  .assistant-panel input[type='checkbox']:hover { border-color: var(--focus); }
+  .assistant-panel input[type='checkbox']:checked {
+    background: var(--nav-selected);
+    border-color: var(--focus);
+  }
+  .assistant-panel input[type='checkbox']:checked::before {
+    content: '';
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: var(--info);
+    mask: url('./icons/check.svg?inline') center / contain no-repeat;
+  }
+}
+.assistant-panel :is(.meal-check, .meal-person label, .reimb-tax) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  cursor: pointer;
+}
+.assistant-panel summary { cursor: pointer; }
+.assistant-panel form { margin: 0; }
+.meal-roster summary, .reimb-subsidy summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 37px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--inset);
+}
+.meal-roster summary:hover, .reimb-subsidy summary:hover { background: var(--hover); }
+.assistant-panel summary .icon { color: var(--muted); transition: transform 160ms var(--ease); }
+.assistant-panel details[open] > summary .icon { transform: rotate(90deg); }
+.assistant-panel :is(small, .small) { font-size: calc(11px * var(--font-scale)); }
+.muted { color: var(--muted); }
+
+.meal-tool, .meal-tool fieldset, .meal-checkpoint { display: grid; gap: 12px; min-width: 0; }
+.meal-tool p { margin: 0; }
+.meal-tool fieldset { grid-template-columns: repeat(2, minmax(0, 1fr)); border: 0; margin: 0; padding: 0; gap: 10px 8px; }
+.meal-tool fieldset > * { grid-column: 1 / -1; min-width: 0; }
+#meal-undertaker-description { margin-top: -8px; }
+.meal-selection { flex: 1; font-size: calc(11px * var(--font-scale)); color: var(--muted); text-overflow: ellipsis; white-space: nowrap; overflow: hidden; text-align: center; }
+.meal-people { display: grid; gap: 6px; margin-top: 8px; }
+.meal-person { display: flex; align-items: center; gap: 8px; }
+.meal-person label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.meal-person select { max-width: 88px; }
+.meal-person .icon-button { width: 26px; height: 26px; }
+.meal-roster-actions { gap: 16px; margin-top: -6px; }
+.meal-roster-actions .assistant-action, .meal-options summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 0;
+  font-size: calc(12px * var(--font-scale));
+  color: var(--info);
+  border: 0;
+  background: none;
+}
+.meal-dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.meal-dates label, .meal-options label { display: grid; gap: 6px; min-width: 0; font-size: calc(11px * var(--font-scale)); color: var(--muted); }
+.meal-tool fieldset .meal-skip { grid-area: auto / 1; }
+.meal-tool fieldset .meal-options { grid-area: auto / 2; align-self: center; text-align: right; }
+.meal-tool fieldset .meal-options[open] { grid-column: 1 / -1; text-align: left; }
+.meal-options label { margin-top: 8px; }
+.meal-types { column-gap: 18px; }
+.meal-actions { padding-top: var(--space-1); }
+.meal-actions .assistant-primary { min-width: 144px; }
+.meal-checkpoint {
+  padding: 12px;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--inset);
+  overflow-wrap: anywhere;
+  scroll-margin: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.meal-summary { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.meal-summary span { color: var(--info); font-size: calc(11px * var(--font-scale)); }
+.meal-checkpoint .assistant-actions { justify-content: flex-end; margin-top: 6px; }
+.meal-checkpoint .assistant-primary { min-width: 104px; }
+.meal-checkpoint ol { margin: 4px 0 0; padding-inline-start: 20px; }
+.meal-result strong { color: var(--success); }
+.meal-result.has-pending strong { color: var(--warn); }
 .meal-error { color: var(--danger); }
 .meal-status { color: var(--muted); }

@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { _electron } from 'playwright-core';
-import { attachmentOrderFiles, orderedReimbursementFiles, pdfWithText, railText, reimbursementFiles, railNumber, taxiNumber } from '../fixtures/reimbursement-files.js';
+import { attachmentOrderFiles, orderedReimbursementFiles, pdfWithText, railText, reimbursementFiles, railNumber, subsidyTravelFiles, taxiNumber } from '../fixtures/reimbursement-files.js';
 import { ATTACHMENT_HEADERS } from '../../dist/main/reimbursement/csv-v2.js';
 import { assistantContext, assistantEntry, openAssistant } from './assistant-helpers.js';
 
@@ -25,6 +25,37 @@ async function waitFor(check) {
     await delay(60);
   }
   throw new Error('waiting for reimbursement state');
+}
+
+async function assertPreviewCounts(popup, added, matched, conflicts) {
+  const summary = popup.locator('.reimb-preview-summary');
+  await summary.waitFor();
+  const actual = await summary.locator('div').evaluateAll((items) => Object.fromEntries(
+    items.map((item) => [item.querySelector('dt').textContent, item.querySelector('dd').textContent]),
+  ));
+  assert.equal(actual['待新增'], added + ' 条');
+  assert.equal(actual['已匹配'], matched + ' 条');
+  assert.equal(actual['冲突'], conflicts + ' 条');
+  assert.match(actual['已识别金额小计'], /^¥[\d,]+\.\d{2}$/u);
+}
+
+// The modal view starts below the native window buttons. Its dialog is
+// centered in the window and has the same width in both sidebar states.
+async function assertModalBounds(electron, popup, maxWidth) {
+  await waitFor(async () => {
+    const { size, view } = await electron.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0];
+      const modal = win.contentView.children.find((child) =>
+        child.getVisible() && child.webContents?.getURL() === 'about:blank');
+      return { size: win.getContentSize(), view: modal?.getBounds() };
+    });
+    const panel = await popup.locator('.assistant-panel-large').boundingBox();
+    if (!panel || !view || view.x !== 0 || view.y !== 43) return false;
+    const expected = Math.min(maxWidth, size[0] - (view.height <= 705 ? 58 : 64));
+    return view.width === size[0] && view.height === size[1] - 43 &&
+      Math.abs(panel.width - expected) <= 1 && Math.abs(panel.x * 2 + panel.width - size[0]) <= 1 &&
+      panel.y >= 7 && panel.y + panel.height < view.height;
+  });
 }
 
 async function setDialogs(electron, opens, saves = []) {
@@ -166,7 +197,7 @@ test('报销助手实窗验证 v2 导入、PDF/ZIP 复核、OA 逐行回读及�
     await form.locator('[data-field=amount]').fill('20.00');
     await form.locator('body').evaluate((body) => { body.dataset.clamp = 'true'; });
     await button(popup, '预览 OA 填写').click();
-    await popup.getByText('2 条待新增 · 0 条已匹配 · 0 条冲突', { exact: true }).waitFor();
+    await assertPreviewCounts(popup, 2, 0, 0);
     await button(popup, '确认填写').click();
     await popup.getByText('部分费用待在 OA 核对', { exact: true }).waitFor();
     await popup.getByText(/填写明细（/u).click();
@@ -175,14 +206,15 @@ test('报销助手实窗验证 v2 导入、PDF/ZIP 复核、OA 逐行回读及�
     await popup.getByText('待处理费用第 2 条').waitFor();
     assert.deepEqual(await rowValues(form, 'invoiceNumber'), ['88990011', railNumber, taxiNumber]);
     assert.deepEqual(await rowValues(form, 'amount'), ['20.00', '320.50', '56.00']);
+    assert.equal((await rowValues(form, 'summary'))[1], '北京南站-上海虹桥站');
     await button(popup, '预览 OA 填写').click();
-    await popup.getByText('0 条待新增 · 1 条已匹配 · 1 条冲突', { exact: true }).waitFor();
+    await assertPreviewCounts(popup, 0, 1, 1);
     assert.equal(await button(popup, '确认填写').isEnabled(), false);
     await button(popup, '返回助手').click();
     await form.locator('body').evaluate((body) => { body.dataset.clamp = 'false'; });
     await form.locator('[data-field=amount]').nth(2).fill('56.20');
     await button(popup, '预览 OA 填写').click();
-    await popup.getByText('0 条待新增 · 2 条已匹配 · 0 条冲突', { exact: true }).waitFor();
+    await assertPreviewCounts(popup, 0, 2, 0);
     await button(popup, '确认填写').click();
     await popup.getByText('已新增 0 条 · 已匹配 2 条 · 待处理 0 条', { exact: true }).waitFor();
     assert.equal(await form.locator('#reimbursement-total').textContent(), '396.70');
@@ -248,10 +280,10 @@ test('报销助手实窗验证 v2 导入、PDF/ZIP 复核、OA 逐行回读及�
           // Windows rounds the requested minimum through the non-client area
           // at fractional DPI. Compare the actual native slot separately.
           if (!views.size.every((value, index) => Math.abs(value - size[index]) <= 2)) return false;
-          if (Math.abs(slot.x - (label === '收起侧栏' ? 57 : 193)) > 1) return false;
+          if (Math.abs(slot.x - (label === '收起侧栏' ? 80 : 198)) > 1) return false;
           const surfaceX = views.assistant.x + panel.x;
           const surfaceY = views.assistant.y + panel.y;
-          return panel.width === 320 && Math.abs(anchor.x + anchor.width - (surfaceX + panel.width)) <= 1 &&
+          return Math.abs(panel.width - 350) < 0.5 && Math.abs(anchor.x + anchor.width - (surfaceX + panel.width)) <= 1 &&
             Math.abs(surfaceY - (anchor.y + anchor.height) - 8) <= 1 &&
             ['x', 'y', 'width', 'height'].every((key) => Math.abs(slot[key] - views.oa[key]) <= 1);
         }).catch((failure) => assert.fail(`${failure.message} ${JSON.stringify(measurement)}`));
@@ -259,11 +291,8 @@ test('报销助手实窗验证 v2 导入、PDF/ZIP 复核、OA 逐行回读及�
         assert.equal(await popup.locator('.assistant-tools').evaluate((element) => getComputedStyle(element).overflowY), 'auto');
         await button(popup, '预览 OA 填写').click();
         const preview = popup.getByRole('dialog', { name: '预览 OA 填写' });
-        await preview.getByText(/条待新增 · \d+ 条已匹配/u).waitFor();
-        await waitFor(async () => {
-          const rect = await preview.boundingBox();
-          return rect && rect.width > 320 && rect.width < measurement.slot.width;
-        });
+        await preview.locator('.reimb-preview-summary').waitFor();
+        await assertModalBounds(electron, popup, 1066);
         const list = preview.locator('.reimb-preview-list');
         const detail = preview.locator('.reimb-preview-detail');
         assert.equal(await detail.isVisible(), size[0] === 1130);
@@ -296,9 +325,7 @@ test('报销助手实窗验证 v2 导入、PDF/ZIP 复核、OA 逐行回读及�
       await openAssistant(electron, shell);
       await button(popup, '查看原件').click();
       await popup.getByRole('heading', { name: '票据原件', exact: true }).waitFor();
-      const slot = await shell.locator('.web-slot').boundingBox();
-      const width = await popup.locator('.reimb-document').evaluate((element) => element.getBoundingClientRect().width);
-      assert.ok(width > 320 && width < slot.width);
+      await assertModalBounds(electron, popup, 1046);
       await button(popup, '关闭票据窗口').click();
       await waitFor(() => button(popup, '查看原件').evaluate((entry) => entry.ownerDocument.activeElement === entry));
       await assistantEntry(shell).click();
@@ -341,7 +368,7 @@ test('报销助手实窗验证 v2 导入、PDF/ZIP 复核、OA 逐行回读及�
     await oa.waitForFunction(() => document.querySelector('iframe#zwIframe')?.contentDocument?.body?.dataset.ready === 'true');
     await openAssistant(electron, shell);
     await button(popup, '预览 OA 填写').click();
-    await popup.getByText('2 条待新增 · 0 条已匹配 · 0 条冲突', { exact: true }).waitFor();
+    await assertPreviewCounts(popup, 2, 0, 0);
     await button(popup, '确认填写').click();
     const result = await waitFor(async () => (await state(shell))?.result);
     assert.equal(result.filled, 2, JSON.stringify(result));
@@ -438,6 +465,8 @@ test('报销助手实窗验证 v2 导入、PDF/ZIP 复核、OA 逐行回读及�
       await openPreview();
       const initial = await waitForOrder([...defaultOrder, taxiNumber]);
       const [, lateRow, issuedRow, taxiRow] = initial.expenses;
+      assert.deepEqual(initial.expenses.slice(0, 3).map(({ summary }) => summary),
+        ['上海虹桥站-北京南站', '北京南站-上海虹桥站', '北京南站-上海虹桥站']);
       if (throughPreview) {
         assert.deepEqual(initial.expenses.slice(0, 3).map(({ sortDate }) => sortDate.date), ['2026-10-26', '2026-10-30', '2026-10-28']);
         assert.match(await row(issuedRow.id).locator('td.reimb-preview-date').innerText(), /2026-10-28[\s\S]*开票日期/u);
@@ -500,6 +529,130 @@ test('报销助手实窗验证 v2 导入、PDF/ZIP 复核、OA 逐行回读及�
       assert.equal(await form.locator('#reimbursement-submits').textContent(), '0');
     }
   });
+});
+
+test('差旅补贴实窗核定、设置变更和 CAP4 写入回读', { timeout: 85_000 }, async (t) => {
+  await mkdir(cache, { recursive: true });
+  const temp = await mkdtemp(join(cache, 'travel-subsidy-e2e-'));
+  let electron;
+  t.after(async () => {
+    if (electron?.process().exitCode === null) await electron.close();
+    await rm(temp, { recursive: true, force: true, maxRetries: 4 });
+  });
+  const files = await subsidyTravelFiles(join(temp, '票据'));
+  const deviceScale = process.env.SMSW_TEST_SCALE;
+  electron = await _electron.launch({ cwd: root, timeout: 25_000, args: [
+    '.', '--mock-sites', '--user-data-dir=' + join(temp, 'profile'),
+    ...(deviceScale ? ['--force-device-scale-factor=' + deviceScale] : []),
+  ] });
+  t.diagnostic('Electron scaleFactor ' + await electron.evaluate(({ screen }) => screen.getPrimaryDisplay().scaleFactor));
+  const shell = await electron.firstWindow();
+  await shell.locator('body[data-ready=true]').waitFor();
+  await button(shell, '打开 OA').click();
+  const oa = await waitFor(() => electron.context().pages().find((page) => page.url().includes('/seeyon/index.jsp')));
+  await button(oa, '模拟登录').click();
+  await oa.goto(new URL('/oa/reimbursement?controls=cap4', oa.url()).href);
+  const form = oa.frameLocator('iframe#zwIframe');
+  // The CAP4 fixture supplies its legacy Set in the page's main world.
+  const read = (field) => oa.evaluate((name) => {
+    const doc = document.querySelector('#zwIframe').contentDocument;
+    return [...doc.querySelectorAll('[data-field=' + name + ']')].map((element) => element.value);
+  }, field);
+  await form.locator('body[data-ready=true]').waitFor();
+  const popup = await openAssistant(electron, shell);
+  await setDialogs(electron, [[files.direct, files.zip]]);
+  await button(popup, '选择发票文件').click();
+  const reward = popup.locator('.reimb-subsidy');
+  const summary = reward.locator('summary');
+  const link = button(popup, '预览 OA 填写');
+  const preview = popup.getByRole('dialog', { name: '预览 OA 填写' });
+  const confirm = button(preview, '确认填写');
+  const check = () => waitFor(async () => (await state(shell))?.preview);
+  const fill = button(popup, '直接填写已识别项');
+  const amountIs = (amount) => summary.filter({ hasText: '¥' + amount }).waitFor();
+
+  await amountIs('300.00');
+  await summary.click();
+  const weekends = reward.getByLabel('包括周末', { exact: true });
+  const holidays = reward.getByLabel('包括节假日', { exact: true });
+  assert.equal(await weekends.isChecked(), true);
+  assert.equal(await holidays.isChecked(), true);
+  for (const size of [[1130, 780], [860, 650]]) {
+    await electron.evaluate(async ({ BrowserWindow }, [width, height]) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      if (window.isMaximized()) {
+        const restored = new Promise((resolve) => window.once('unmaximize', resolve));
+        window.unmaximize();
+        await restored;
+      }
+      window.setContentSize(width, height);
+    }, size);
+    await waitFor(async () => (await electron.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].getContentSize())).every((side, index) => Math.abs(side - size[index]) <= 2));
+    await weekends.scrollIntoViewIfNeeded();
+    await holidays.scrollIntoViewIfNeeded();
+    assert.equal(await reward.evaluate((element) => element.scrollWidth <= element.clientWidth + 1), true);
+  }
+
+  await link.click();
+  const old = await check();
+  assert.equal(old.total, '500.00');
+  await button(preview, '返回助手').click();
+  await weekends.uncheck();
+  await amountIs('180.00');
+  const target = await assistantContext(shell);
+  const stale = await shell.evaluate((request) => window.workbench.reimbursement(request), {
+    target, command: { type: 'fill', token: old.token, includeTax: false },
+  });
+  assert.match(stale.error, /重新预览/u);
+  assert.deepEqual(await read('amount'), ['']);
+  await holidays.uncheck();
+  await amountIs('60.00');
+  await weekends.check();
+  await holidays.check();
+  await amountIs('300.00');
+
+  await link.click();
+  const current = await check();
+  assert.notEqual(current.token, old.token);
+  await preview.getByText('¥300.00', { exact: true }).waitFor();
+  await confirm.click();
+  await waitFor(async () => (await state(shell))?.result?.filled === 3);
+  assert.deepEqual(await read('invoiceNumber'), [...files.numbers, '']);
+  assert.deepEqual(await read('minor'), ['minor-0', 'minor-0', 'minor-3']);
+  assert.equal((await read('invoiceType'))[2], 'invoiceType-4');
+  assert.equal((await read('date'))[2], '2026-10-04');
+  assert.equal((await read('amount'))[2], '300.00');
+  assert.equal((await read('tax'))[2], '');
+  assert.match((await read('summary'))[2], /南京 5 天×60 元/u);
+  assert.equal(await form.locator('#reimbursement-total').textContent(), '500.00');
+  await fill.click();
+  await waitFor(async () => (await state(shell))?.result?.matched === 3);
+  assert.equal((await read('amount')).length, 3);
+
+  await oa.goto(new URL('/oa/reimbursement?add=clone&document=043', oa.url()).href);
+  await form.locator('body[data-ready=true]').waitFor();
+  await openAssistant(electron, shell);
+  await setDialogs(electron, [[files.direct]]);
+  await button(popup, '选择发票文件').click();
+  await summary.filter({ hasText: '待核定' }).waitFor();
+  await summary.click();
+  await reward.getByText(/需要可配对/u).waitFor();
+  await reward.getByLabel('计算方式').selectOption('manual');
+  await reward.getByLabel('结束日期').fill('2026-10-04');
+  await reward.getByLabel('目的地').fill('南京');
+  await reward.getByLabel('核定天数').fill('5');
+  await reward.getByLabel('日标准').selectOption('60');
+  assert.equal(await fill.isEnabled(), false);
+  await button(reward, '计算补贴').click();
+  await amountIs('300.00');
+  await fill.click();
+  await waitFor(async () => (await state(shell))?.result?.filled === 2);
+  assert.deepEqual(await read('invoiceNumber'), [files.numbers[0], '']);
+  assert.deepEqual(await read('minor'), ['minor-0', 'minor-3']);
+  assert.equal(await form.locator('#reimbursement-total').textContent(), '400.00');
+  assert.equal(await form.locator('#reimbursement-saves').textContent(), '0');
+  assert.equal(await form.locator('#reimbursement-submits').textContent(), '0');
 });
 
 test('大窗在「需核对」内重排时保留选中费用，CSV 支持附件沿用清单行序', { timeout: 150_000 }, async (t) => {

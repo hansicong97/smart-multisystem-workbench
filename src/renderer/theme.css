@@ -1,121 +1,118 @@
-/* Design tokens: the unified Windows 11 baseline.
-   Appearance, font-size and material conditions key off :root[data-*] set by
-   App.vue from main-process state; component rules in style.css only consume
-   these variables. */
+/* SMSW Apple · semantic colors shared by the shell and its local assistant.
+   The solid shell and ink colors are mirrored by the native window in materials.ts. */
 :root {
   color-scheme: light;
-  --canvas: #f8f9fb;
+  --shell: #e9eef8;
+  --backdrop: linear-gradient(131deg, #edf4ff 3%, #dce7f5 46%, #e7e3f0 83%);
+  --sidebar: #f6f9ffe6;
+  --chrome: #f5f8fdf5;
+  --glass: #f9fbfff2;
+  --rim: #ffffffdb;
+  --canvas: #f6f8fc;
+  --wash: linear-gradient(179deg, #dbe9ffde 2%, #f0f1ffbf 56%, #f6f8fc00 104%);
   --surface: #fff;
-  --chrome: #f9fafc;
-  --ink: #21262f;
-  --muted: #505d6d;
-  --subtle: #5e6a79;
-  --line: #dfe4eb;
-  --strong-line: #c1ccd9;
-  --accent: #005fb8;
-  --accent-hover: #004e99;
-  --accent-soft: #e8f2fc;
-  --info: #2c5681;
-  --info-bg: #eaf1fa;
-  --warn: #784c17;
-  --warn-bg: #fbf0db;
-  --danger: #923d35;
-  --danger-bg: #faecea;
-  --focus: #0069cd;
-  --hover: #f4f7fb;
-  --hover-strong: #e9eef5;
-  --nav-selected: #e6ebf2;
-  --tab-selected-bg: #fff;
-  --tab-selected-line: #d4dfe9;
-  --inset: #f3f5f8;
-  --segments-bg: #eaf0f6;
-  --disabled-bg: #eff1f4;
-  --disabled-ink: #657080;
-  --mark-oa-bg: #e6f2e9;
-  --mark-oa-ink: #246446;
-  --mark-gitlab-bg: #e8f2fc;
-  --mark-gitlab-ink: #005fb8;
-  --mark-worktime-bg: #f0e8f6;
-  --mark-worktime-ink: #674579;
-  --mark-zentao-bg: #fbf0db;
-  --mark-zentao-ink: #784c17;
-  --mica-base-fallback: #eef0f3;
-  --scrim: rgb(15 23 32 / .32);
-  --dialog-shadow: 0 18px 48px rgb(10 18 28 / .24);
-  --radius: 4px;
-  --radius-lg: 8px;
+  --inset: #f0f4fa;
+  --ink: #18253d;
+  --muted: #485c77;
+  --subtle: #62758e;
+  --line: #dce4f0;
+  --rule: #e7edf5;
+  --hover: #eaf0fa;
+  --hover-strong: #dfe8f6;
+  --nav-selected: #e5edfe;
+  --accent: #2853bd;
+  --accent-ink: #fff;
+  --accent-hover: #2046a4;
+  --info: #254ca9;
+  --info-bg: var(--nav-selected);
+  --success: #1c6553;
+  --success-bg: #e7f5ee;
+  --warn: #854c12;
+  --warn-bg: #fff0db;
+  --danger: #a23530;
+  --danger-bg: #ffedeb;
+  --focus: #3867e1;
+  --disabled-ink: #7486a0;
+  --mark-oa-ink: #315ac5;
+  --mark-oa-bg: #e4ecff;
+  --mark-worktime-ink: #247f70;
+  --mark-worktime-bg: #e3f3ee;
+  --mark-gitlab-ink: #a65836;
+  --mark-gitlab-bg: #fbece5;
+  --mark-zentao-ink: #6b50b3;
+  --mark-zentao-bg: #f0eafe;
+  --scrim: #14254665;
+  --sidebar-shadow: 0 5px 18px -3px #30436612;
+  --pane-shadow: 0 5px 20px -4px #23395815;
+  --card-shadow: 0 5px 16px -3px #25416d12, 0 1px 3px #25416d0b;
+  --popover-shadow: 0 12px 28px -4px #0d1d4250, 0 3px 8px -1px #0d1d4222;
+  --dialog-shadow: 0 16px 35px -5px #0d1d4260, 0 4px 10px -3px #0d1d4240;
+  --radius: 9px;
+  --radius-lg: 16px;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
   --space-5: 20px;
   --space-6: 24px;
-  --space-7: 28px;
-  --control-height: 34px;
+  --control-height: 32px;
+  --tab-height: 44px;
+  --source-height: 47px;
+  --ease: cubic-bezier(.22, .72, .25, 1);
   --font-scale: 1;
-  --caption-height: 43px;
-  --tab-height: 40px;
-  --source-height: 46px;
-  --sidebar-width: 192px;
-  --font: 'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI', -apple-system, 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
-  --mono: 'Cascadia Mono', 'SFMono-Regular', Consolas, 'Microsoft YaHei UI', monospace;
+  --font: -apple-system, 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei UI', sans-serif;
   font: calc(14px * var(--font-scale))/1.5 var(--font);
   color: var(--ink);
-  background: var(--canvas);
+  background: var(--shell);
 }
 
 :root[data-font-size='small'] { --font-scale: .92; }
 :root[data-font-size='large'] { --font-scale: 1.15; }
 
-/* Dark palette: a near-black neutral scale, not an inversion of light.
-   Elevation reads through brightness — L0 #121418 (content/canvas),
-   L1 #1b1e24 (chrome, solid caption/sidebar base), L2 #252931 (cards,
-   dialog, selected tab) — with faint 1px borders instead of shadow-only
-   separation. Text and accents are softened to hold WCAG AA on every
-   surface they sit on: ink 15:1 on canvas, muted/subtle >= 4.5:1 even on
-   hover-strong, accent/status/mark inks >= 4.5:1 on their own fills.
-   The three native mirrors (canvas/chrome/ink) are duplicated in
-   src/main/materials.ts and pinned by tests/unit/preferences.test.js. */
 :root[data-appearance='dark'] {
   color-scheme: dark;
-  --canvas: #121418;
-  --surface: #252931;
-  --chrome: #1b1e24;
-  --ink: #e6e8ec;
-  --muted: #a9b1bc;
-  --subtle: #8f97a3;
-  --line: #323843;
-  --strong-line: #414a57;
-  --accent: #8ab4f8;
-  --accent-hover: #a8c7fa;
-  --accent-soft: #1e2a3c;
-  --info: #9cc3f5;
-  --info-bg: #1d2836;
-  --warn: #e2c08d;
-  --warn-bg: #332b1d;
-  --danger: #f0a9a3;
-  --danger-bg: #3b2629;
-  --focus: #9cc3f5;
-  --hover: #2c323b;
-  --hover-strong: #363d49;
-  --nav-selected: #1e2a3c;
-  --tab-selected-bg: #252931;
-  --tab-selected-line: #414a57;
-  --inset: #121418;
-  --segments-bg: #14171d;
-  --disabled-bg: #20242b;
-  --disabled-ink: #7a8290;
-  --mark-oa-bg: #1e2b23;
-  --mark-oa-ink: #a9ddb6;
-  --mark-gitlab-bg: #1d2836;
-  --mark-gitlab-ink: #9cc3f5;
-  --mark-worktime-bg: #2b2438;
-  --mark-worktime-ink: #cdb8e8;
-  --mark-zentao-bg: #332b1d;
-  --mark-zentao-ink: #e2c08d;
-  --mica-base-fallback: #1b1e24;
-  --scrim: rgb(3 5 8 / .55);
-  --dialog-shadow: 0 18px 48px rgb(0 0 0 / .55);
+  --shell: #172133;
+  --backdrop: linear-gradient(131deg, #283650 3%, #182235 46%, #27263c 83%);
+  --sidebar: #1d283bef;
+  --chrome: #202b3cf5;
+  --glass: #232e41f5;
+  --rim: #7588a66b;
+  --canvas: #172030;
+  --wash: linear-gradient(179deg, #46598472 2%, #2e436950 56%, #17203000 104%);
+  --surface: #222d3e;
+  --inset: #2b374a;
+  --ink: #eef3ff;
+  --muted: #c1cde1;
+  --subtle: #9cacca;
+  --line: #3a4a62;
+  --rule: #344257;
+  --hover: #293950;
+  --hover-strong: #334860;
+  --nav-selected: #2a4065;
+  --accent: #abc6ff;
+  --accent-ink: #14233e;
+  --accent-hover: #c2d6ff;
+  --info: #aec9ff;
+  --success: #acedd3;
+  --success-bg: #233c39;
+  --warn: #ffcf91;
+  --warn-bg: #443526;
+  --danger: #ffb5ae;
+  --danger-bg: #4b2f35;
+  --focus: #adc7ff;
+  --disabled-ink: #9cacca;
+  --mark-oa-ink: #b5c9ff;
+  --mark-oa-bg: #2a427a;
+  --mark-worktime-ink: #a9ead6;
+  --mark-worktime-bg: #234640;
+  --mark-gitlab-ink: #f8bea1;
+  --mark-gitlab-bg: #49372f;
+  --mark-zentao-ink: #ddcbff;
+  --mark-zentao-bg: #3e345a;
+  --scrim: #070c17a0;
+  --card-shadow: 0 5px 16px -3px #060d191c;
+  --popover-shadow: 0 12px 28px -4px #050b185c, 0 3px 8px -1px #050b1838;
+  --dialog-shadow: 0 16px 35px -5px #0409148c, 0 4px 10px -3px #04091461;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -123,23 +120,44 @@
 html, body { margin: 0; height: 100%; }
 body { overflow: hidden; }
 button, input, select, textarea { font: inherit; color: inherit; }
-button { cursor: pointer; }
+button { cursor: pointer; transition: background-color 140ms, border-color 140ms, color 140ms; }
+button:active:not(:disabled) { filter: brightness(.94); transition-duration: 0s; }
 button:disabled { cursor: default; opacity: .55; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
-/* Solid fallbacks when the system asks for less transparency or more contrast;
-   the main process also resolves material to solid from these same queries. */
+/* Keep OS-owned Mica visible beneath the local tint. No vibrancy on macOS. */
+:root[data-material='mica'] { background: transparent; }
+:root[data-material='solid'] {
+  --glass: var(--surface);
+  --rim: var(--line);
+}
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
-  :root[data-material='mica'] .workbench,
-  :root[data-material='mica'] .caption,
-  :root[data-material='mica'] .sidebar { background: var(--mica-base-fallback); }
+  :root[data-material] {
+    --sidebar: var(--surface);
+    --glass: var(--surface);
+    --chrome: var(--canvas);
+    --rim: var(--line);
+    --wash: none;
+    --backdrop: none;
+    background: var(--shell);
+  }
 }
-
+@media (prefers-contrast: more) {
+  :root[data-material] { --line: var(--muted); --subtle: var(--ink); --rule: var(--muted); }
+}
 @media (forced-colors: active) {
-  .card, .icon-button, .segments > button, .tab, .side-button[aria-current='page'], .caption-toggle, .settings-entry { border: 1px solid ButtonText; }
-  :focus-visible { outline: 2px solid Highlight; }
+  :root[data-material] { --line: ButtonText; --rule: ButtonText; --rim: ButtonText; }
+  button:disabled { opacity: 1; }
+  button:is([aria-pressed='true'], [aria-current='page']), .tab:has([aria-pressed='true']) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  :focus-visible { outline: 2px dashed Highlight; }
 }
-
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
 }

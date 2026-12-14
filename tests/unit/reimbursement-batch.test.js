@@ -7,7 +7,8 @@ import { applyExpenseOrder, buildFillExpenses, moveExpense, sortExpenses, validD
 import { parseCsv, readV2, resolveV2Attachment, READY_HEADERS, ATTACHMENT_HEADERS } from '../../dist/main/reimbursement/csv-v2.js';
 import { parseInvoicePage, suggestAttachmentLinks } from '../../dist/main/reimbursement/invoice-parse.js';
 import { planRows } from '../../dist/main/reimbursement/oa-form.js';
-import { csv, railText, taxiText, supportText, railNumber, taxiNumber, reimbursementFiles, attachmentOrderFiles } from '../fixtures/reimbursement-files.js';
+import { calculateSubsidy, defaultSubsidy } from '../../dist/main/reimbursement/travel-subsidy.js';
+import { csv, railText, taxiText, supportText, railNumber, taxiNumber, reimbursementFiles, attachmentOrderFiles, railJourneyText } from '../fixtures/reimbursement-files.js';
 
 // Runs the real CSV import in a worker thread, the way the service does.
 // Progress messages arrive before the result, so skip them like the service.
@@ -81,6 +82,67 @@ test('OA 比对只跳过唯一匹配的行，保留税额精度和重复行歧�
   const conflicting = { ...row, fields: { ...row.fields, amount: '57.20' } };
   assert.deepEqual(planRows([conflicting], expenses, false).map(({ status }) => status), ['new', 'conflict']);
   assert.deepEqual(planRows([row, row], expenses, false).map(({ status }) => status), ['new', 'conflict']);
+});
+
+const travelLeg = (from, to, depart, arrive, departureTime, arrivalTime) => parseInvoicePage(
+  railJourneyText(railNumber, from, to, depart, arrive, departureTime, arrivalTime).join('\n'), `${from}-${to}`, 1);
+
+test('火车票补贴首尾计天，周末与节假日开关独立，合并为一条费用', () => {
+  const tickets = [
+    travelLeg('清河', '南京南', '2026-09-29', '2026-09-30'),
+    travelLeg('南京', '北京南', '2026-10-04', ''),
+  ];
+  const { expense, state } = calculateSubsidy(tickets.toReversed(), defaultSubsidy, false);
+  assert.equal(state.status, 'ready');
+  assert.equal(expense.category, '差旅补贴');
+  assert.equal(expense.major, '差旅费');
+  assert.equal(expense.minor, '出差补贴');
+  assert.equal(expense.invoiceType, '其他发票');
+  assert.equal(expense.date, '2026-10-04');
+  assert.equal(expense.amount, '300.00');
+  assert.equal(expense.tax, '');
+  assert.equal(expense.invoiceNumber, '');
+  assert.deepEqual(expense.attachments, []);
+  assert.match(expense.summary, /2026-09-30 至 2026-10-04 南京 5 天×60 元/u);
+  for (const [patch, expected] of [
+    [{ includeWeekends: false }, '180.00'], [{ includeHolidays: false }, '60.00'],
+    [{ includeWeekends: false, includeHolidays: false }, '60.00'],
+  ]) assert.equal(calculateSubsidy(tickets, { ...defaultSubsidy, ...patch }, false).expense.amount, expected);
+
+  const current = { blank: false, key: 'same', fields: expense };
+  assert.equal(planRows([current], [expense], false)[0].status, 'matched');
+  assert.match(planRows([{ ...current, fields: { ...expense, date: '2026-10-03' } }], [expense], false)[0].reason, /已有出差补贴/u);
+  assert.match(planRows([current, { ...current, key: 'duplicate' }], [expense], false)[0].reason, /已有出差补贴/u);
+  assert.match(planRows([{ ...current, fields: { ...expense, amount: '280.00' } }], [expense], false)[0].reason, /价税合计/u);
+  assert.equal(calculateSubsidy(tickets, defaultSubsidy, true).state.status, 'existing');
+});
+
+test('补贴覆盖同日、多城与雄安档位，缺票、到达日期及重叠行程交人工核定', () => {
+  for (const [station, city, amount] of [
+    ['上海虹桥', '上海', '80.00'], ['重庆西', '重庆', '60.00'], ['白沟', '雄安新区', '60.00'],
+    ['雄安', '雄安新区', '60.00'], ['白洋淀', '雄安新区', '60.00'], ['保定东', '保定', '50.00'],
+    ['大连北', '大连', '60.00'], ['青岛北', '青岛', '60.00'], ['宁波', '宁波', '60.00'], ['厦门北', '厦门', '60.00'],
+  ]) {
+    const tickets = [travelLeg('北京南', station, '2026-11-18', '2026-11-18'),
+      travelLeg(station, '北京西', '2026-11-18', '', '17:00')];
+    const result = calculateSubsidy(tickets, defaultSubsidy, false);
+    assert.equal(result.expense.amount, amount, city);
+    assert.ok(result.expense.summary.includes(city + ' 1 天'));
+  }
+  const multi = [travelLeg('北京南', '南京南', '2026-11-18', '2026-11-18'),
+    travelLeg('南京', '深圳北', '2026-11-19', '2026-11-20'), travelLeg('深圳', '北京西', '2026-11-21', '')];
+  assert.equal(calculateSubsidy(multi, defaultSubsidy, false).expense.amount, '280.00');
+  const overlaps = [...multi];
+  overlaps[1] = travelLeg('南京', '深圳北', '2026-11-19', '2026-11-19');
+  assert.match(calculateSubsidy(overlaps, defaultSubsidy, false).state.message, /同一个自然日/u);
+  multi[0].fields.travelEnd = '';
+  assert.match(calculateSubsidy(multi, defaultSubsidy, false).state.message, /缺少到达日期/u);
+  assert.equal(calculateSubsidy(multi.slice(0, 1), defaultSubsidy, false).state.status, 'pending');
+  const unknownYear = [travelLeg('北京南', '南京南', '2028-01-01', '2028-01-01'), travelLeg('南京', '北京', '2028-01-02', '')];
+  assert.match(calculateSubsidy(unknownYear, { ...defaultSubsidy, includeHolidays: false }, false).state.message, /2028 年/u);
+  const manual = { ...defaultSubsidy, mode: 'manual', segments: [{ end: '2026-11-21', city: '南京', days: '5', rate: '60' }] };
+  assert.equal(calculateSubsidy(multi, manual, false).expense.amount, '300.00');
+  assert.equal(calculateSubsidy(multi, { ...manual, segments: [{ ...manual.segments[0], rate: '' }] }, false).state.status, 'pending');
 });
 
 test('费用分类内先排消费日期组，再排仅开票组，同日和无日期沿用导入顺序', () => {

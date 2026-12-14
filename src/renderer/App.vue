@@ -1,9 +1,10 @@
 <template>
   <div class="workbench" :class="shellClass" :style="shellVars">
-    <TitleBar :expanded="expanded" @toggle="toggle" />
-    <SidebarNav @settings="settingsOpen = true" />
+    <TitleBar :inert="!!reviewMode" :expanded="expanded" @toggle="toggle" />
+    <SidebarNav :inert="!!reviewMode" @settings="settingsOpen = true" />
     <main class="workspace">
-      <header class="chrome">
+      <!-- Reserve the same native web bounds on home, even before the first page opens. -->
+      <header class="chrome" :inert="!active || !!reviewMode">
         <TabStrip />
         <CommandBar>
           <template #assistant>
@@ -22,8 +23,14 @@
       </header>
       <div class="content-cell">
         <div ref="slot" class="web-slot" aria-hidden="true"></div>
-        <DashboardHome v-if="!active" />
+        <section v-if="active?.error" class="load-error" aria-labelledby="failure-title">
+          <span><AppIcon name="refresh" /></span>
+          <h2 id="failure-title">页面加载失败</h2>
+          <p>检查连接后，可以重新加载当前页面。</p>
+          <button type="button" @click="navigate('reload')">重新加载</button>
+        </section>
       </div>
+      <DashboardHome v-if="!active" />
     </main>
     <SettingsDialog v-model:open="settingsOpen" @patch="dispatch({ type: 'setPreference', patch: $event })" />
   </div>
@@ -31,10 +38,12 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue';
+import { CAPTION_HEIGHT } from '../shared/layout.js';
 import { useAccessibilityReporter } from './accessibility.js';
 import { useBoundsReporter } from './bounds.js';
 import { useSidebar } from './sidebar.js';
 import { useWorkbench } from './store.js';
+import AppIcon from './components/AppIcon.vue';
 import Assistant from './components/Assistant.vue';
 import CommandBar from './components/CommandBar.vue';
 import DashboardHome from './components/DashboardHome.vue';
@@ -45,7 +54,7 @@ import SidebarNav from './components/SidebarNav.vue';
 import TabStrip from './components/TabStrip.vue';
 import TitleBar from './components/TitleBar.vue';
 
-const { api, state, error, active, ui, dispatch } = useWorkbench();
+const { api, state, error, active, ui, navigate, dispatch } = useWorkbench();
 const slot = ref<HTMLElement>();
 const settingsOpen = ref(false);
 const assistantOpen = ref(false);
@@ -73,7 +82,10 @@ const shellClass = computed(() => [
     'shell-animated': animated.value,
   },
 ]);
-const shellVars = computed(() => ({ '--sidebar-width': `${sidebarWidth.value}px` }));
+const shellVars = computed(() => ({
+  '--sidebar-width': `${sidebarWidth.value}px`,
+  '--caption-height': `${CAPTION_HEIGHT}px`,
+}));
 
 watchEffect(() => {
   const value = ui.value;

@@ -685,6 +685,88 @@ test('Electron 实窗模拟站验证', { timeout: 110_000 }, async (t) => {
   });
 });
 
+test('OA 已提交单 PDF 预览仅加载受信子框架中的内置查看器', { timeout: 65_000 }, async (t) => {
+  await mkdir(cache, { recursive: true });
+  const profile = await mkdtemp(join(cache, 'oa-pdf-profile-'));
+  let instance;
+  t.after(async () => {
+    if (instance?.electron.process().exitCode === null) await instance.electron.close();
+    if (dirname(profile) === cache) await rm(profile, { recursive: true, force: true, maxRetries: 4 });
+  });
+  instance = await start(profile, '--mock-sites');
+  const { electron, shell } = instance;
+  const oa = await open(instance, 'oa', 'OA');
+  await byName(oa, 'button', '模拟登录').click();
+  const outerFrame = await oa.locator('iframe[title="外层 iframe"]').getAttribute('src');
+  const pdfPath = '/seeyon/fileDownload.do?preview=synthetic';
+  const viewer = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html';
+  await byName(oa, 'link', '跟踪事项').click();
+  const docUrl = oa.url();
+  const oaId = (await shellState(shell)).active;
+  const notice = shell.locator('#notice');
+  const blocked = '已拦截未授权来源 · 非网页地址';
+  const viewerFrames = (id) => electron.evaluate(async ({ webContents }, { id, viewer }) => {
+    const frames = webContents.fromId(id).mainFrame.framesInSubtree.filter((frame) => frame.url === viewer);
+    return Promise.all(frames.map((frame) => frame.executeJavaScript(`(() => {
+      const viewer = document.querySelector('pdf-viewer');
+      return Boolean(viewer?.viewport?.getDocumentDimensions()?.height && viewer.shadowRoot?.querySelector('embed'));
+    })()`).catch(() => false)));
+  }, { id, viewer });
+
+  await oa.getByText('发票文件', { exact: true }).click();
+  for (let i = 0; i < 2; i += 1) {
+    await byName(oa, 'button', '预览').click();
+    await retry(async () => assert.deepEqual(await viewerFrames(oaId), [true], (await shellState(shell)).notice));
+    assert.doesNotMatch((await shellState(shell)).notice, /已拦截未授权来源/);
+    await byName(oa, 'button', '关闭预览').click();
+    await retry(async () => assert.deepEqual(await viewerFrames(oaId), []));
+    assert.equal(oa.url(), docUrl);
+  }
+
+  const showFrame = (page, src) => page.evaluate((url) => {
+    const frame = document.createElement('iframe');
+    frame.src = url;
+    const old = document.querySelector('#unexpected-preview');
+    frame.id = 'unexpected-preview';
+    if (old) old.replaceWith(frame);
+    else document.body.append(frame);
+  }, src);
+  // A PDF from the other allowed iframe origin does not inherit OA's exception.
+  await showFrame(oa, new URL(pdfPath, outerFrame).href);
+  await notice.filter({ hasText: blocked }).waitFor();
+  assert.ok((await viewerFrames(oaId)).every((ready) => !ready));
+  await byName(shell, 'button', '切换到 OA').click();
+
+  await showFrame(oa, '/seeyon/fileDownload.do?format=html');
+  const htmlFrame = oa.frameLocator('#unexpected-preview');
+  await htmlFrame.getByRole('heading', { name: '同源非 PDF' }).waitFor();
+  for (const destination of [viewer, 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/index.html']) {
+    await htmlFrame.locator('body').evaluate((body, src) => {
+      const frame = body.ownerDocument.createElement('iframe');
+      frame.src = src;
+      body.append(frame);
+    }, destination);
+    await notice.filter({ hasText: blocked }).waitFor();
+    assert.ok((await viewerFrames(oaId)).every((ready) => !ready));
+    await byName(shell, 'button', '切换到 OA').click();
+  }
+
+  await oa.evaluate((url) => { window.open(url, '_blank'); }, viewer);
+  await notice.filter({ hasText: '已拦截未授权来源的弹窗' }).waitFor();
+  assert.equal((await shellState(shell)).pages.length, 1);
+
+  // Even the allowed HTTP URL may not bootstrap the viewer as a top-level PDF.
+  await byName(shell, 'button', '切换到 OA').click();
+  await oa.goto(new URL(pdfPath, docUrl).href);
+  await notice.filter({ hasText: blocked }).waitFor();
+  assert.ok((await viewerFrames(oaId)).every((ready) => !ready));
+
+  const gitlab = await open(instance, 'gitlab', 'GitLab');
+  await showFrame(gitlab, pdfPath);
+  await notice.filter({ hasText: blocked }).waitFor();
+  assert.ok((await viewerFrames((await shellState(shell)).active)).every((ready) => !ready));
+});
+
 test('开发版优先加载站点配置并支持显式模拟模式', { timeout: 70_000 }, async (t) => {
   await mkdir(cache, { recursive: true });
   const profile = await mkdtemp(join(cache, 'dev-config-profile-'));

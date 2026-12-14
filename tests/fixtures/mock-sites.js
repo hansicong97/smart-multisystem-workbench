@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { reimbursementPage } from './reimbursement-form.js';
+import { pdfWithText } from './reimbursement-files.js';
 
 const labels = { oa: 'OA', gitlab: 'GitLab', zentao: '禅道' };
 const oaLogin = '/seeyon/index.jsp';
@@ -42,6 +43,7 @@ function sitePage(id, route, otherOrigin, signedIn) {
         <a href="/oa/travel">差旅申请</a>
         <a href="/oa/meal">误餐补贴</a>
         <a href="/oa/reimbursement">差旅报销</a>
+        <a href="/oa/tracked-reimbursement">跟踪事项</a>
         <a href="/oa/popup" target="_blank">打开链接子页</a>
         <form method="post" action="/oa/post-popup" target="_blank">
           <input type="hidden" name="example" value="synthetic">
@@ -155,6 +157,7 @@ export async function startMockSites() {
     ['fixture.css', 'fixture.js', 'fixture-form.js', 'fixture-meal.js', 'fixture-reimbursement.js', 'fixture-attachment.js'].map((name) =>
     readFile(new URL(name, import.meta.url), 'utf8'),
   ));
+  const previewPdf = pdfWithText(['SMSW synthetic OA invoice preview']);
   let siteOrigin;
   let frameOrigin;
 
@@ -184,6 +187,17 @@ export async function startMockSites() {
     if (path === '/fixture-meal.js') return send('text/javascript', mealScript);
     if (path === '/fixture-reimbursement.js') return send('text/javascript', reimbursementScript);
     if (path === '/fixture-attachment.js') return send('text/javascript', uploadScript);
+    if (isSite && path === '/oa/tracked-reimbursement') {
+      return send('text/html', html('OA 已提交差旅报销单', `
+        <details><summary>发票文件</summary><button type="button" id="preview-pdf">预览</button></details>
+        <button type="button" id="close-pdf" hidden>关闭预览</button>
+        <div id="pdf-preview"></div>`));
+    }
+    if (path === '/seeyon/fileDownload.do') {
+      if (request.url.includes('format=html')) return send('text/html', html('同源非 PDF', '合成网页'));
+      response.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': previewPdf.length });
+      return response.end(previewPdf);
+    }
     if (isSite && path === '/seeyon/fileUpload.do') {
       if (request.method === 'POST') {
         const hash = createHash('sha256');

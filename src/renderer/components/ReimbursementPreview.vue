@@ -3,44 +3,44 @@
     <header class="reimb-header reimb-preview-header">
       <div>
         <h2 id="reimb-preview-heading" tabindex="-1" data-review-heading>预览 OA 填写</h2>
-        <small v-if="preview">{{ preview.document }} · 账号 {{ preview.account }}</small>
-        <small v-else>当前 OA 差旅报销单</small>
+        <small>
+          <template v-if="preview">{{ preview.document }} · 账号 {{ preview.account }}</template>
+          <template v-else>当前 OA 差旅报销单</template>
+          · {{ state.input === 'csv' ? '已复核清单' : state.sources.length + ' 份 PDF' }} · {{ state.expenses.length }} 条费用
+        </small>
       </div>
       <button type="button" class="icon-button" aria-label="关闭预览" title="关闭预览" @click="$emit('close')">
         <AppIcon name="close" />
       </button>
     </header>
 
-    <div class="reimb-preview-summary">
-      <div>
-        <strong>{{ state.input === 'csv' ? '已复核清单' : state.sources.length + ' 份 PDF' }} · {{ state.expenses.length }} 条费用</strong>
-        <p v-if="preview">{{ counts.new }} 条待新增 · {{ counts.matched }} 条已匹配 · {{ counts.conflict }} 条冲突</p>
-        <p v-if="counts.update">{{ counts.update }} 条可补填</p>
-        <p v-if="busy" role="status">
-          {{ state.progress?.label || '核对 OA 表单' }}
-          <template v-if="state.progress?.total">{{ state.progress.done }} / {{ state.progress.total }}</template>
-        </p>
-      </div>
-      <div v-if="preview" class="reimb-preview-total">
-        <small>已识别金额小计</small> <strong>¥{{ preview.total }}</strong>
-      </div>
-    </div>
+    <dl v-if="preview" class="reimb-preview-summary" aria-label="OA 核对结果" aria-live="polite">
+      <div><dt>待新增</dt><dd>{{ counts.new }} 条</dd></div>
+      <div><dt>已匹配</dt><dd>{{ counts.matched }} 条</dd></div>
+      <div :class="{ 'has-conflicts': counts.conflict }"><dt>冲突</dt><dd>{{ counts.conflict }} 条</dd></div>
+      <div v-if="counts.update"><dt>可补填</dt><dd>{{ counts.update }} 条</dd></div>
+      <div class="reimb-preview-total"><dt>已识别金额小计</dt><dd>¥{{ preview.total }}</dd></div>
+    </dl>
+    <p v-if="busy" class="reimb-progress" role="status">
+      {{ state.progress?.label || '核对 OA 表单' }}
+      <template v-if="state.progress?.total">{{ state.progress.done }} / {{ state.progress.total }}</template>
+    </p>
     <div v-if="error" class="reimb-alert" role="alert">{{ error }}</div>
 
     <div class="reimb-preview-body" :data-inspecting="inspecting">
       <section ref="list" class="reimb-preview-list" aria-labelledby="reimb-preview-list-heading">
         <header class="reimb-preview-toolbar">
-          <h3 id="reimb-preview-list-heading">票据表格</h3>
-          <div class="reimb-preview-filters" role="group" aria-label="筛选票据">
+          <h3 id="reimb-preview-list-heading" class="visually-hidden">票据表格</h3>
+          <div class="segments reimb-preview-filters" role="group" aria-label="筛选票据">
             <button type="button" :aria-pressed="!needsReview" @click="setFilter(false)">全部 {{ rows.length }}</button>
             <button type="button" :aria-pressed="needsReview" @click="setFilter(true)">需核对 {{ reviewCount }}</button>
           </div>
+          <div class="reimb-preview-order">
+            <small v-if="state.manuallyOrdered">手动顺序</small>
+            <button type="button" class="reimb-button" :disabled="busy || !state.manuallyOrdered"
+              @click="adjustOrder({ type: 'restoreExpenseOrder', batchVersion: state.batchVersion })">恢复默认排序</button>
+          </div>
         </header>
-        <div v-if="state.manuallyOrdered" class="reimb-preview-order">
-          <small>手动顺序</small>
-          <button type="button" class="reimb-button" :disabled="busy"
-            @click="adjustOrder({ type: 'restoreExpenseOrder', batchVersion: state.batchVersion })">恢复默认排序</button>
-        </div>
         <div class="reimb-preview-table-scroll">
           <table class="reimb-preview-table" aria-labelledby="reimb-preview-list-heading">
             <colgroup><col><col class="reimb-preview-date"><col class="reimb-preview-amount"><col class="reimb-preview-action"></colgroup>
@@ -85,6 +85,7 @@
             <button v-if="needsReview" type="button" class="reimb-button" @click="setFilter(false)">查看全部</button>
           </div>
         </div>
+        <small v-if="visibleRows.some(row => row.expense && canMove(row.expense))" class="reimb-sort-hint">同类费用可以拖动排序，也可以用 Alt + 方向键。</small>
       </section>
 
       <section id="reimb-preview-detail" class="reimb-preview-detail" aria-label="当前票据详情">
@@ -95,7 +96,7 @@
             <div class="reimb-preview-filename">
               <h3 ref="detailHeading" tabindex="-1" :title="selected.name">{{ selected.name }}</h3>
               <small v-if="selected.source" :title="selected.source.locations[0]">
-                {{ selected.source.locations[0] || selected.name }} · 第 {{ page }} 页
+                <template v-if="selected.source.locations[0] && selected.source.locations[0] !== selected.name">{{ selected.source.locations[0] }} · </template>第 {{ page }} 页
               </small>
               <small v-else>未关联原件</small>
             </div>
@@ -167,6 +168,7 @@
 
     <footer class="reimb-footer reimb-preview-footer">
       <small>
+        <span class="reimb-submit-hint">填写后在 OA 原页保存或提交。</span>
         <template v-if="preview">本次待写入 {{ counts.new + counts.update }} 条 · </template>
         已知税额 {{ includeTax ? '填写' : '跳过' }}<template v-if="canUpload"> · 电子发票 {{ uploadInvoices ? '自动挂载' : '手动挂载' }}</template>
       </small>
@@ -234,7 +236,7 @@ const counts = computed(() => {
   return result;
 });
 const canConfirm = computed(() => !!props.preview && !props.busy &&
-  (counts.value.new > 0 || counts.value.update > 0 || counts.value.conflict === 0));
+  (counts.value.new > 0 || counts.value.update > 0 || counts.value.conflict === 0 || (props.canUpload && props.uploadInvoices)));
 
 const rows = computed(() => {
   const sources = new Map(props.state.sources.map((source) => [source.id, source]));
